@@ -20,7 +20,8 @@ pub const LIGHT_TEXT: Color32 = Color32::from_rgb(0x11, 0x18, 0x21);
 /// Apply Fogbreak Tidal Strata accents cleanly atop the studio visuals when needed.
 pub fn apply_palette(ctx: &Context, dark: bool) {
     let target_panel = if dark { DARK_PANEL } else { LIGHT_PANEL };
-    let already_applied = ctx.style().visuals.selection.bg_fill == ACCENT && ctx.style().visuals.panel_fill == target_panel;
+    let style = ctx.global_style();
+    let already_applied = style.visuals.selection.bg_fill == ACCENT && style.visuals.panel_fill == target_panel;
     if already_applied {
         return;
     }
