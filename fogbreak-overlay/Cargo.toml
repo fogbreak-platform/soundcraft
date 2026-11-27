@@ -1,0 +1,48 @@
+[package]
+name = "fogbreak-sound-ui"
+description = "Fogbreak Sound browser overlay hosting full studio UI with Tidal Strata styling and host bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "fogbreak-sound-ui"
+path = "src/main.rs"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+base64 = "0.23"
+craft-audio = { workspace = true }
+eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit"] }
+egui = { workspace = true, features = ["default_fonts", "monochrome_emoji_fonts"] }
+js-sys = "0.3"
+log = { workspace = true }
+rfd = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+soundcraft-engine = { workspace = true }
+soundcraft-model = { workspace = true }
+soundcraft-playback = { workspace = true }
+soundcraft-time = { workspace = true }
+soundcraft-ui-egui = { workspace = true }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "Blob",
+    "BlobPropertyBag",
+    "CssStyleDeclaration",
+    "CustomEvent",
+    "CustomEventInit",
+    "Document",
+    "Element",
+    "EventTarget",
+    "HtmlAnchorElement",
+    "HtmlCanvasElement",
+    "HtmlElement",
+    "Location",
+    "Url",
+    "Window",
+] }

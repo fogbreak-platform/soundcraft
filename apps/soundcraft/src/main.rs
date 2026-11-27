@@ -160,7 +160,7 @@ fn services() -> Services {
         pick_open: Some(Box::new(|purpose: &str, _exts: &[&str]| {
             let d = rfd::FileDialog::new();
             let d = match purpose {
-                "session.open" => d.add_filter("SoundCraft Session", &["scraft"]),
+                "session.open" => d.add_filter("Fogbreak Sound Session", &["scraft"]),
                 "file.import_aaf" => d.add_filter("AAF session data", &["aaf"]),
                 "file.import_midi" => d.add_filter("MIDI", &["mid", "midi", "smf"]),
                 _ => d.add_filter("Audio", craft_audio::DECODE_EXTENSIONS),
@@ -173,7 +173,7 @@ fn services() -> Services {
         pick_save: Some(Box::new(|purpose: &str, path: &std::path::Path| {
             let mut d = match purpose {
                 "file.bounce_mix" => rfd::FileDialog::new().add_filter("Audio", craft_audio::ENCODE_EXTENSIONS),
-                _ => rfd::FileDialog::new().add_filter("SoundCraft Session", &["scraft"]),
+                _ => rfd::FileDialog::new().add_filter("Fogbreak Sound Session", &["scraft"]),
             };
             if let Some(dir) = path.parent().filter(|dir| dir.is_dir()) {
                 d = d.set_directory(dir);
@@ -191,20 +191,8 @@ fn services() -> Services {
 /// The window, Dock, taskbar and Alt-Tab icon. macOS gets Apple's icon grid (transparent margin);
 /// elsewhere the full tile. Regenerate with `packaging/icons.sh`.
 fn app_icon() -> Option<egui::IconData> {
-    let nightly = build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1;
-    #[cfg(target_os = "macos")]
-    let png: &[u8] = if nightly {
-        include_bytes!("../../../assets/app-icon/soundcraft-nightly-macos-512.png")
-    } else {
-        include_bytes!("../../../assets/app-icon/soundcraft-macos-512.png")
-    };
-    #[cfg(not(target_os = "macos"))]
-    let png: &[u8] = if nightly {
-        include_bytes!("../../../assets/app-icon/hicolor/256x256/apps/ai.storyteller.soundcraft-nightly.png")
-    } else {
-        include_bytes!("../../../assets/app-icon/hicolor/256x256/apps/ai.storyteller.soundcraft.png")
-    };
-    eframe::icon_data::from_png_bytes(png).map_err(|e| log::warn!("app icon: {e}")).ok()
+    let _nightly = build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1;
+    None
 }
 
 /// Set the immutable Windows AUMID for the Nightly flavor before any window or COM service.
@@ -227,18 +215,18 @@ fn refusal_dialog(flavor: build_flavor::BuildFlavor, desktop_session: bool, maco
 /// desktop session: a Nightly build started from a file manager has no console to read. macOS keeps
 /// the console line, because a modal before its event loop never appears.
 fn report_launch_profile_error(error: &str) {
-    eprintln!("SoundCraft launch profile: {error}");
+    eprintln!("Fogbreak Sound launch profile: {error}");
     let desktop_session = cfg!(windows)
         || cfg!(target_os = "macos")
         || (cfg!(target_os = "linux") && ["DISPLAY", "WAYLAND_DISPLAY"].into_iter().any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty())));
     if refusal_dialog(build_flavor::COMPILED, desktop_session, cfg!(target_os = "macos")) {
         if let Err(error) = initialize_nightly_process_identity() {
-            eprintln!("SoundCraft launch profile: {error}");
+            eprintln!("Fogbreak Sound launch profile: {error}");
             return;
         }
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         let _ = rfd::MessageDialog::new()
-            .set_title("SoundCraft Nightly")
+            .set_title("Fogbreak Sound Nightly")
             .set_description(error)
             .set_level(rfd::MessageLevel::Error)
             .set_buttons(rfd::MessageButtons::Ok)
@@ -253,11 +241,11 @@ fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
     let argv: Vec<_> = std::env::args_os().skip(1).collect();
     // Plain `--version`, or the Launcher's `--launch-profile nightly-v1 --profile-root <dir>
     // --version`: answered before root validation, process identity, IPC or any window, as
-    // `SoundCraft <version> (nightly-v1)` on standard output with nothing on standard error.
+    // `Fogbreak Sound <version> (nightly-v1)` on standard output with nothing on standard error.
     if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && (build_flavor::version_query(&argv) || launch_profile::version_query(&argv))
     {
         use std::io::Write as _;
-        let _ = writeln!(std::io::stdout(), "SoundCraft {}", build_flavor::version(build_flavor::COMPILED, env!("SOUNDCRAFT_BUILT_VERSION")));
+        let _ = writeln!(std::io::stdout(), "Fogbreak Sound {}", build_flavor::version(build_flavor::COMPILED, env!("SOUNDCRAFT_BUILT_VERSION")));
         return None;
     }
     let early = launch_profile::parse(argv)
@@ -305,7 +293,7 @@ fn main() -> eframe::Result {
     let env = Env::read();
     let (demo, no_audio, control_port) = (launch.demo, launch.no_audio, launch.control_port);
     let files = launch.files;
-    log::info!("SoundCraft {}", soundcraft_automation::args::long_version());
+    log::info!("Fogbreak Sound {}", soundcraft_automation::args::long_version());
     // The log file lives in the settings directory; opened after the arguments, so `--version`
     // leaves no file behind. Records logged until now are written to it first. Runs without
     // preferences (agents' test runs) log to standard error only, so they don't rotate away the
@@ -403,9 +391,9 @@ fn main() -> eframe::Result {
             }
             if previous_nightly_unclean || session_health_warning {
                 app.ui.status = if previous_nightly_unclean {
-                    "The previous SoundCraft Nightly session did not finish normally. You can report a problem from About. No diagnostics have been sent.".to_owned()
+                    "The previous Fogbreak Sound Nightly session did not finish normally. You can report a problem from About. No diagnostics have been sent.".to_owned()
                 } else {
-                    "SoundCraft Nightly could not record session health in its private profile; abnormal-exit detection is unavailable.".to_owned()
+                    "Fogbreak Sound Nightly could not record session health in its private profile; abnormal-exit detection is unavailable.".to_owned()
                 };
                 notice_shown_in_callback.store(previous_nightly_unclean, std::sync::atomic::Ordering::Relaxed);
             }

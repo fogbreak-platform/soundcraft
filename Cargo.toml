@@ -1,14 +1,14 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/*", "xtask"]
-default-members = ["crates/*", "apps/*", "xtask"]
+members = ["crates/*", "apps/*", "fogbreak-overlay", "xtask"]
+default-members = ["crates/*", "apps/*", "fogbreak-overlay", "xtask"]
 
 [workspace.package]
 version = "0.20.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.95"
-repository = "https://github.com/storytold/soundcraft"
+repository = "https://github.com/fogbreak-platform/soundcraft"
 
 [workspace.dependencies]
 craft-score = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21" }

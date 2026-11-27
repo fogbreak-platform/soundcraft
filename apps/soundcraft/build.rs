@@ -29,8 +29,6 @@ fn main() {
             std::process::exit(1);
         }
     };
-    println!("cargo:rerun-if-changed=../../assets/app-icon/soundcraft.ico");
-    println!("cargo:rerun-if-changed=../../assets/app-icon/soundcraft-nightly.ico");
     println!("cargo:rerun-if-env-changed=SOUNDCRAFT_REQUIRE_WINRES");
     println!("cargo:rerun-if-env-changed=SOUNDCRAFT_VERSION");
     println!("cargo:rerun-if-env-changed=SOUNDCRAFT_OVERRIDE_VERSION");
@@ -54,11 +52,14 @@ fn main() {
         return;
     }
     let mut res = winresource::WindowsResource::new();
-    res.set_icon(build_channel::windows_icon_path(nightly))
-        .set("ProductName", if nightly { "SoundCraft Nightly" } else { "SoundCraft" })
-        .set("FileDescription", if nightly { "SoundCraft Nightly digital audio workstation" } else { "SoundCraft digital audio workstation" })
-        .set("CompanyName", "Learning Machines LLC")
-        .set("LegalCopyright", "Copyright (c) the SoundCraft authors. MIT OR Apache-2.0.")
+    let ico = build_channel::windows_icon_path(nightly);
+    if std::path::Path::new(ico).exists() {
+        res.set_icon(ico);
+    }
+    res.set("ProductName", if nightly { "Fogbreak Sound Nightly" } else { "Fogbreak Sound" })
+        .set("FileDescription", if nightly { "Fogbreak Sound Nightly digital audio workstation" } else { "Fogbreak Sound digital audio workstation" })
+        .set("CompanyName", "Fogbreak")
+        .set("LegalCopyright", "Copyright (c) the Fogbreak contributors. MIT OR Apache-2.0.")
         .set("OriginalFilename", "soundcraft.exe")
         .set("InternalName", "soundcraft");
     if nightly {

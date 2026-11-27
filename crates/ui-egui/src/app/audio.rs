@@ -61,7 +61,7 @@ impl SoundApp {
         let (cause, then) = match trouble {
             OutputTrouble::Bug => (
                 crate::localization::text("the audio engine hit an internal error (see the log)").to_string(),
-                crate::localization::text("Use Reconnect audio device in Setup › Playback Engine, or restart SoundCraft."),
+                crate::localization::text("Use Reconnect audio device in Setup › Playback Engine, or restart Fogbreak Sound."),
             ),
             OutputTrouble::Gone => (
                 format!("“{}” {}", name, crate::localization::text("is unavailable")),

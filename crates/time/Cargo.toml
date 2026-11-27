@@ -1,6 +1,6 @@
 [package]
 name = "soundcraft-time"
-description = "Compatibility facade for SoundCraft's shared sample-index time API"
+description = "Compatibility facade for Fogbreak Sound's shared sample-index time API"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

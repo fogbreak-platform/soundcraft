@@ -1,6 +1,6 @@
 [package]
 name = "soundcraft-model"
-description = "Compatibility facade for SoundCraft's shared native session format"
+description = "Compatibility facade for Fogbreak Sound's shared native session format"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

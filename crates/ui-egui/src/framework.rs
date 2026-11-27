@@ -61,13 +61,9 @@ pub fn install_headless(ctx: &egui::Context) {
     }
 }
 
-/// Who SoundCraft is to the framework's dialogs (the update dialogs show its name and icon).
+/// Who Fogbreak Sound is to the framework's dialogs (the update dialogs show its name and icon).
 pub(crate) fn host() -> Arc<Host> {
-    Arc::new(
-        Host::builder(AppInfo { id: "soundcraft", name: "SoundCraft", version: env!("CARGO_PKG_VERSION") })
-            .icon_png(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.soundcraft.png"))
-            .build(),
-    )
+    Arc::new(Host::builder(AppInfo { id: "fogbreak-sound", name: "Fogbreak Sound", version: env!("CARGO_PKG_VERSION") }).build())
 }
 
 /// The runtime's default keys SoundCraft's own shortcuts use: F6 and Shift+F6 move between panes by default, and F6

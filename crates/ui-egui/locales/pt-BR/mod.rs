@@ -14,7 +14,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "−∞" => "−∞",
         "⬆" => "⬆",
         "<factory default>" => "<padrão de fábrica>",
-        "About SoundCraft" => "Sobre o SoundCraft",
+        "About Fogbreak Sound" => "Sobre o Fogbreak Sound",
         "Add" => "Adicionar",
         "Add a row below" => "Adicionar uma linha abaixo",
         "Adds ±1 LSB triangular dither when writing 16- or 24-bit files. Leave it off when the master chain already dithers." => {
@@ -23,8 +23,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "All" => "Tudo",
         "All audio clips checked" => "Todos os clipes de áudio verificados",
         "All audio clips have loaded media within source bounds." => "Todos os clipes de áudio têm mídia carregada dentro dos limites da origem.",
-        "An open-source digital audio workstation from the ArtCraft team." => {
-            "Uma estação de trabalho de áudio digital de código aberto da equipe ArtCraft."
+        "An open-source digital audio workstation for Fogbreak." => {
+            "Uma estação de trabalho de áudio digital de código aberto para o Fogbreak."
         }
         "Analyses the edit selection on the selected tracks." => "Analisa a seleção de edição nas faixas selecionadas.",
         "Analyze" => "Analisar",
@@ -254,7 +254,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Show track names" => "Mostrar nomes das faixas",
         "Smart Tool (F6+F7 / F7+F8)" => "Ferramenta inteligente (F6+F7 / F7+F8)",
         "Sort" => "Ordenar",
-        "SoundCraft" => "SoundCraft",
+        "Fogbreak Sound" => "Fogbreak Sound",
         "Spot to where it was recorded" => "Posicionar no ponto em que foi gravado",
         "Start" => "Início",
         "Start from the demo session" => "Começar pela sessão de demonstração",
@@ -289,7 +289,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Transpose" => "Transpor",
         "Unknown label" => "Rótulo desconhecido",
         "Update check is not supported in the web browser." => "A verificação de atualizações não é compatível com o navegador.",
-        "Updated by ArtCraft Launcher." => "Atualizado pelo ArtCraft Launcher.",
+        "Updated by Fogbreak Launcher." => "Atualizado pelo Fogbreak Launcher.",
         "Use" => "Usar",
         "User presets need the desktop app." => "As predefinições do usuário exigem o aplicativo para desktop.",
         "Uses the edit selection." => "Usa a seleção de edição.",
@@ -571,9 +571,9 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "Lower Dock" => "Painel inferior",
         "MIDI" => "MIDI",
         "Audio" => "Áudio",
-        "SoundCraft Session" => "Sessão do SoundCraft",
-        "Loading SoundCraft…" => "Carregando o SoundCraft…",
-        "SoundCraft failed to start: {}" => "Falha ao iniciar o SoundCraft: {}",
+        "Fogbreak Sound Session" => "Sessão do Fogbreak Sound",
+        "Loading Fogbreak Sound…" => "Carregando o Fogbreak Sound…",
+        "Fogbreak Sound failed to start: {}" => "Falha ao iniciar o Fogbreak Sound: {}",
         "A browser with WebGPU or WebGL2 is required." => "É necessário um navegador com WebGPU ou WebGL2.",
         "Download failed: {}" => "Falha no download: {}",
         "MIDI Beat Clock..." => "Relógio de batida MIDI...",
@@ -1317,8 +1317,8 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "Timecode rate" => "Taxa de timecode",
         "Triplet" => "Tercina",
         "Type" => "Tipo",
-        "Use Reconnect audio device in Setup › Playback Engine, or restart SoundCraft." => {
-            "Use Reconectar dispositivo de áudio em Configurar › Mecanismo de reprodução, ou reinicie o SoundCraft."
+        "Use Reconnect audio device in Setup › Playback Engine, or restart Fogbreak Sound." => {
+            "Use Reconectar dispositivo de áudio em Configurar › Mecanismo de reprodução, ou reinicie o Fogbreak Sound."
         }
         "Use Reconnect audio device in Setup › Playback Engine." => "Use Reconectar dispositivo de áudio em Configurar › Mecanismo de reprodução.",
         "Whole note" => "Nota inteira",
@@ -1611,11 +1611,11 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "Recovered “{name}”, but {n} audio file(s) are missing. Save it to keep the changes." => {
             "Recuperada “{name}”, mas {n} arquivo(s) de áudio estão ausentes. Salve para manter as alterações."
         }
-        "SoundCraft hit an internal error (see the log). Your changes were autosaved: save them, then restart SoundCraft." => {
-            "O SoundCraft encontrou um erro interno (consulte o registro). Suas alterações foram salvas automaticamente: salve-as e reinicie o SoundCraft."
+        "Fogbreak Sound hit an internal error (see the log). Your changes were autosaved: save them, then restart Fogbreak Sound." => {
+            "O Fogbreak Sound encontrou um erro interno (consulte o registro). Suas alterações foram salvas automaticamente: salve-as e reinicie o Fogbreak Sound."
         }
-        "SoundCraft hit an internal error (see the log). Restart SoundCraft to be safe." => {
-            "O SoundCraft encontrou um erro interno (consulte o registro). Reinicie o SoundCraft para garantir."
+        "Fogbreak Sound hit an internal error (see the log). Restart Fogbreak Sound to be safe." => {
+            "O Fogbreak Sound encontrou um erro interno (consulte o registro). Reinicie o Fogbreak Sound para garantir."
         }
         "Panel layout could not be restored: {error}" => "Não foi possível restaurar o layout dos painéis: {error}",
         "Panel move was not applied: {error}" => "Não foi possível aplicar a movimentação do painel: {error}",
@@ -1630,7 +1630,7 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "{name} send level" => "Nível de envio de {name}",
         "Type to search preferences" => "Digite para pesquisar as preferências",
         "{name} loaded into the sampler" => "{name} carregado no sampler",
-        "SoundCraft Preferences" => "Preferências do SoundCraft",
+        "Fogbreak Sound Preferences" => "Preferências do Fogbreak Sound",
         "This preference is not available yet." => "Esta preferência ainda não está disponível.",
         "Additional Empty Bars in the Score Editor" => "Compassos vazios adicionais no editor de partitura",
         "Add New Playlists" => "Adicionar novas playlists",
