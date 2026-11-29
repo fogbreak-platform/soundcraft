@@ -17,8 +17,8 @@ use soundcraft_engine::Engine;
 use soundcraft_engine::{edit, io};
 use soundcraft_model::soundcraft_midi::{Note, Sequence};
 use soundcraft_model::{
-    AutoParam, BusId, ChannelFormat, Clip, ClipContent, Fade, FadeShape, FileFormat, INSERT_SLOTS, Insert, MarkerKind, Route, SEND_SLOTS,
-    SendSlot, Session, SourceId, Track, TrackId, TrackKind,
+    AutoParam, BusId, ChannelFormat, Clip, ClipContent, Fade, FadeShape, FileFormat, INSERT_SLOTS, Insert, MarkerKind, Route, SEND_SLOTS, SendSlot,
+    Session, SourceId, Track, TrackId, TrackKind,
 };
 use soundcraft_time::{MAX_POSITION, Samples, TICKS_PER_QUARTER, TempoMap, TimeFormat};
 use std::collections::{BTreeMap, HashMap};
@@ -717,9 +717,7 @@ impl Builder<'_> {
         };
         let instrument = match (&p.instrument, self.s.track(id).map(|t| t.kind)) {
             (Some(ins), Some(TrackKind::Instrument)) => self.plugins.insert(ins, &format!("{at} instrument"), &mut warnings),
-            (None, Some(TrackKind::Instrument)) => {
-                self.plugins.known.contains_key("subtractive_synth").then(|| Insert::new("subtractive_synth"))
-            }
+            (None, Some(TrackKind::Instrument)) => self.plugins.known.contains_key("subtractive_synth").then(|| Insert::new("subtractive_synth")),
             (Some(_), _) => {
                 warnings.push(format!("{at}: only instrument tracks hold an instrument; it was dropped"));
                 None
@@ -813,13 +811,14 @@ impl Builder<'_> {
                 self.warn(format!("track \"{}\": automation parameter \"{}\" is not supported; dropped", p.name, lane.param));
                 continue;
             };
-            let points: Vec<(Samples, f32)> = lane
-                .points
-                .iter()
-                .filter_map(|pt| Some((beat_to_samples(&self.s, finite(pt.beat)?), finite(pt.value)? as f32)))
-                .collect();
+            let points: Vec<(Samples, f32)> =
+                lane.points.iter().filter_map(|pt| Some((beat_to_samples(&self.s, finite(pt.beat)?), finite(pt.value)? as f32))).collect();
             if points.len() < lane.points.len() {
-                self.warn(format!("track \"{}\": {} automation point(s) without a beat or value were dropped", p.name, lane.points.len() - points.len()));
+                self.warn(format!(
+                    "track \"{}\": {} automation point(s) without a beat or value were dropped",
+                    p.name,
+                    lane.points.len() - points.len()
+                ));
             }
             if let Some(t) = self.s.track_mut(id) {
                 let l = t.lane_mut(&param);
@@ -834,10 +833,8 @@ impl Builder<'_> {
     fn place(&mut self, track: TrackId, clip: Clip, foreign: &str, at: &str) {
         let range = clip.range();
         // One sample of overlap is beat/sample rounding between adjacent clips, not a real overlap.
-        let covered = self
-            .s
-            .track(track)
-            .map_or(0, |t| t.clips().iter().filter(|c| c.range().intersect(&range).is_some_and(|r| r.len() > 1)).count());
+        let covered =
+            self.s.track(track).map_or(0, |t| t.clips().iter().filter(|c| c.range().intersect(&range).is_some_and(|r| r.len() > 1)).count());
         if covered > 0 {
             self.warn(format!("{at}: overlaps {covered} earlier clip(s) on the track, which were trimmed"));
         }

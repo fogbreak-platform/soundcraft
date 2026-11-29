@@ -20,12 +20,9 @@ const SEMIBOLD: &str = "semibold";
 /// emoji and icon fallbacks (which stay last, so nothing loses a glyph it had).
 pub fn definitions() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
-    for (name, bytes) in [
-        ("inter-regular", INTER_REGULAR),
-        ("inter-semibold", INTER_SEMIBOLD),
-        ("jetbrains-mono", JETBRAINS_MONO),
-        ("noto-symbols-2", SYMBOLS),
-    ] {
+    for (name, bytes) in
+        [("inter-regular", INTER_REGULAR), ("inter-semibold", INTER_SEMIBOLD), ("jetbrains-mono", JETBRAINS_MONO), ("noto-symbols-2", SYMBOLS)]
+    {
         fonts.font_data.insert(name.into(), Arc::new(FontData::from_static(bytes)));
     }
     let egui_proportional = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();

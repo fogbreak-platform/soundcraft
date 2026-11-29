@@ -1,11 +1,4 @@
-#![deny(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unimplemented,
-    clippy::todo,
-    clippy::unreachable
-)]
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod project_bridge;
 
@@ -119,11 +112,7 @@ mod web_app {
                 });
             }
             for f in dropped {
-                let name = f
-                    .path()
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "Audio.wav".into());
+                let name = f.path().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Audio.wav".into());
                 let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
                 wasm_bindgen_futures::spawn_local(async move {
                     match f.bytes_async().await {
@@ -193,10 +182,7 @@ mod web_app {
     }
 
     fn browser_language() -> Language {
-        web_sys::window()
-            .and_then(|w| w.navigator().language())
-            .and_then(|tag| Language::parse(&tag))
-            .unwrap_or_default()
+        web_sys::window().and_then(|w| w.navigator().language()).and_then(|tag| Language::parse(&tag)).unwrap_or_default()
     }
 
     fn query() -> String {
@@ -208,20 +194,14 @@ mod web_app {
         io::set_deliver(deliver_file);
         wasm_bindgen_futures::spawn_local(async {
             let _language = localization::enter(browser_language());
-            if let Some(el) = web_sys::window()
-                .and_then(|w| w.document())
-                .and_then(|d| d.get_element_by_id(LOADING_ID))
-            {
+            if let Some(el) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id(LOADING_ID)) {
                 el.set_text_content(Some(localization::text("Loading Fogbreak Sound…")));
             }
             let Some(document) = web_sys::window().and_then(|w| w.document()) else {
                 log::error!("no document");
                 return;
             };
-            let Some(canvas) = document
-                .get_element_by_id(CANVAS_ID)
-                .and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok())
-            else {
+            let Some(canvas) = document.get_element_by_id(CANVAS_ID).and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok()) else {
                 log::error!("missing <canvas id=\"{CANVAS_ID}\">");
                 return;
             };
@@ -239,11 +219,7 @@ mod web_app {
                         soundcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
                         let (tx, rx): (_, std::sync::mpsc::Receiver<ControlRequest>) = channel();
                         let bridge = HostBridge::install(&cc.egui_ctx, tx);
-                        let engine = if query().contains("empty") {
-                            Engine::default()
-                        } else {
-                            soundcraft_engine::demo::demo_engine()
-                        };
+                        let engine = if query().contains("empty") { Engine::default() } else { soundcraft_engine::demo::demo_engine() };
                         let player = soundcraft_playback::Player::new(Arc::new(engine.session().clone()));
                         let mut app = SoundApp::new(engine, Some(player), Services::default()).with_control(rx);
                         // Song Studio's typography; the app installs it on its first frame.
@@ -253,12 +229,7 @@ mod web_app {
                         let preset = if q.contains("preset=soundcraft") { ThemePreset::Soundcraft } else { theme::DEFAULT_PRESET };
                         let dark = !soundcraft_ui_egui::theme::wants_light(&cc.egui_ctx, app.ui.theme);
                         theme::set_preset(&cc.egui_ctx, preset, dark);
-                        Ok(Box::new(FogbreakSoundShell {
-                            app,
-                            bridge,
-                            inbox: Rc::default(),
-                            samples: Rc::default(),
-                        }))
+                        Ok(Box::new(FogbreakSoundShell { app, bridge, inbox: Rc::default(), samples: Rc::default() }))
                     }),
                 )
                 .await;

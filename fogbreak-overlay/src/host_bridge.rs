@@ -6,9 +6,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use js_sys::{Array, Function, JSON, Object, Promise, Reflect, Uint8Array};
 use serde_json::{Value, json};
-use soundcraft_engine::io::{
-    BUNDLE_EXTENSION, Bounce, export_midi, import_audio_bytes, import_midi_bytes, session_bundle, write_file,
-};
+use soundcraft_engine::io::{BUNDLE_EXTENSION, Bounce, export_midi, import_audio_bytes, import_midi_bytes, session_bundle, write_file};
 use soundcraft_ui_egui::theme::ThemePreset;
 use soundcraft_ui_egui::{ControlRequest, MainWindow, SoundApp};
 use std::cell::{Cell, RefCell};
@@ -95,11 +93,7 @@ pub fn deliver_file(name: &str, bytes: &[u8]) -> Result<(), String> {
 
 impl HostBridge {
     pub fn install(ctx: &egui::Context, control_tx: Sender<ControlRequest>) -> Self {
-        let inner = Rc::new(RefCell::new(BridgeInner {
-            ctx: Some(ctx.clone()),
-            control_tx: Some(control_tx),
-            ..BridgeInner::default()
-        }));
+        let inner = Rc::new(RefCell::new(BridgeInner { ctx: Some(ctx.clone()), control_tx: Some(control_tx), ..BridgeInner::default() }));
         attach_window_api(&inner);
         Self { inner }
     }
@@ -265,6 +259,10 @@ impl HostBridge {
                 let result = self.import_source(&call.params);
                 resolve_result(&call.resolve, &call.reject, result);
             }
+            "audio.remove_source" => {
+                let result = self.remove_source(&call.params);
+                resolve_result(&call.resolve, &call.reject, result);
+            }
             "audio.set_host_mute" => {
                 let result = self.set_host_mute(app, &call.params);
                 resolve_result(&call.resolve, &call.reject, result);
@@ -339,8 +337,17 @@ impl HostBridge {
         let bytes = decode_import_bytes(params, &name)?;
         let byte_length = bytes.len();
         let mut st = self.inner.borrow_mut();
+        let replaced = st.sources.contains(&key);
         st.sources.insert(key.clone(), name, bytes);
-        Ok(json!({ "ok": true, "sourceKey": key, "byteLength": byte_length, "sources": st.sources.len() }))
+        Ok(json!({ "ok": true, "sourceKey": key, "byteLength": byte_length, "replaced": replaced, "sources": st.sources.len() }))
+    }
+
+    /// Forgets a registered source (`audio.remove_source {sourceKey}`); loaded clips keep theirs.
+    fn remove_source(&self, params: &Value) -> Result<Value, String> {
+        let key = params.get("sourceKey").or_else(|| params.get("key")).and_then(Value::as_str).ok_or("missing `sourceKey`")?;
+        let mut st = self.inner.borrow_mut();
+        let removed = st.sources.remove(key);
+        Ok(json!({ "removed": removed, "sources": st.sources.len(), "empty": st.sources.is_empty() }))
     }
 
     /// Releases the audio output (`muted: true`) while another mode plays, and takes it back.
@@ -371,11 +378,7 @@ impl HostBridge {
             reject_str(&call.reject, "control channel closed");
             return;
         }
-        self.inner.borrow_mut().native.push(PendingNative {
-            rx,
-            resolve: call.resolve,
-            reject: call.reject,
-        });
+        self.inner.borrow_mut().native.push(PendingNative { rx, resolve: call.resolve, reject: call.reject });
         ctx.request_repaint();
     }
 }
@@ -446,6 +449,7 @@ fn list_all_commands(app: &mut SoundApp, params: &Value) -> Result<Value, String
             ("session.load_fogbreak_json", "Load Song Studio Project JSON"),
             ("session.export_fogbreak_json", "Export Song Studio Project JSON"),
             ("audio.import_source_bytes", "Register Audio Source Bytes"),
+            ("audio.remove_source", "Forget a Registered Audio Source"),
             ("audio.set_host_mute", "Release or Take Back Audio Output"),
             ("transport.sync", "Follow the Host Transport"),
         ] {
@@ -728,12 +732,7 @@ fn decode_import_bytes(params: &Value, name: &str) -> Result<Vec<u8>, String> {
 }
 
 fn handle_import(app: &mut SoundApp, params: &Value) -> Result<Value, String> {
-    let name = params
-        .get("name")
-        .or_else(|| params.get("filename"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("import.bin");
+    let name = params.get("name").or_else(|| params.get("filename")).and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or("import.bin");
     let bytes = decode_import_bytes(params, name)?;
     let ext = name.rsplit_once('.').map(|(_, x)| x.to_ascii_lowercase()).unwrap_or_default();
     let kind = params.get("kind").and_then(Value::as_str).unwrap_or_else(|| {
@@ -826,9 +825,8 @@ fn export_midi_file(app: &SoundApp, name: String, download: bool) -> Result<Valu
 fn export_score_file(app: &mut SoundApp, fmt: &str, name: String, download: bool) -> Result<Value, String> {
     let cmd = if fmt == "svg" { "file.export_score_svg" } else { "file.export_score_musicxml" };
     let mime = if fmt == "svg" { "image/svg+xml" } else { "application/vnd.recordare.musicxml+xml" };
-    let (_, bytes) = run_with_captured_delivery(download, || {
-        app.engine.execute(cmd, &json!({ "path": &name })).map(|_| ()).map_err(|e| e.to_string())
-    })?;
+    let (_, bytes) =
+        run_with_captured_delivery(download, || app.engine.execute(cmd, &json!({ "path": &name })).map(|_| ()).map_err(|e| e.to_string()))?;
     Ok(json!({
         "ok": true,
         "format": fmt,
@@ -876,9 +874,7 @@ fn run_with_captured_delivery(download: bool, f: impl FnOnce() -> Result<(), Str
     CAPTURE_EXPORT.with(|c| c.set(false));
     DOWNLOAD_ON_CAPTURE.with(|d| d.set(true));
     res?;
-    CAPTURED_FILE
-        .with(|slot| slot.borrow_mut().take())
-        .ok_or_else(|| "export completed without output bytes".to_owned())
+    CAPTURED_FILE.with(|slot| slot.borrow_mut().take()).ok_or_else(|| "export completed without output bytes".to_owned())
 }
 
 fn sanitize_base_name(raw: &str) -> String {
@@ -967,10 +963,7 @@ fn parse_io_import_args(arg0: &JsValue, arg1: &JsValue) -> Value {
     if let Some(filename) = arg0.as_string() {
         return bytes_to_import_params(filename, arg1);
     }
-    let name = Reflect::get(arg0, &JsValue::from_str("name"))
-        .ok()
-        .and_then(|v| v.as_string())
-        .unwrap_or_else(|| "import.bin".to_owned());
+    let name = Reflect::get(arg0, &JsValue::from_str("name")).ok().and_then(|v| v.as_string()).unwrap_or_else(|| "import.bin".to_owned());
     if let Ok(bytes_val) = Reflect::get(arg0, &JsValue::from_str("bytes"))
         && !bytes_val.is_undefined()
         && !bytes_val.is_null()
@@ -1192,10 +1185,7 @@ fn js_to_json(val: &JsValue) -> Value {
     let Ok(str_val) = JSON::stringify(val) else {
         return json!({});
     };
-    str_val
-        .as_string()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_else(|| json!({}))
+    str_val.as_string().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(|| json!({}))
 }
 
 fn json_to_js(val: &Value) -> JsValue {
@@ -1207,10 +1197,8 @@ fn json_to_js(val: &Value) -> JsValue {
 
 fn resolve_value(resolve: &Function, val: &Value) {
     let js_val = json_to_js(val);
-    if let (Some(b64), Some(_)) = (
-        val.get("bytes_base64").and_then(Value::as_str),
-        val.get("format").and_then(Value::as_str),
-    ) && let Ok(decoded) = STANDARD.decode(b64)
+    if let (Some(b64), Some(_)) = (val.get("bytes_base64").and_then(Value::as_str), val.get("format").and_then(Value::as_str))
+        && let Ok(decoded) = STANDARD.decode(b64)
     {
         let arr = Uint8Array::from(decoded.as_slice());
         let _ = Reflect::set(&js_val, &JsValue::from_str("bytes"), &arr);
@@ -1235,10 +1223,7 @@ fn resolve_control_reply(resolve: &Function, reject: &Function, reply: &Value) {
         let payload = reply.get("result").cloned().unwrap_or(Value::Null);
         resolve_value(resolve, &payload);
     } else {
-        let msg = reply
-            .get("error")
-            .and_then(Value::as_str)
-            .unwrap_or("control request failed");
+        let msg = reply.get("error").and_then(Value::as_str).unwrap_or("control request failed");
         reject_str(reject, msg);
     }
 }
@@ -1282,17 +1267,11 @@ fn trigger_browser_download(name: &str, bytes: &[u8]) -> Result<(), String> {
         Some("txt") => "text/plain",
         Some("json" | "scraft") => "application/json",
         Some("musicxml") => "application/vnd.recordare.musicxml+xml",
-        ext => ext
-            .and_then(craft_audio::encode_format_for)
-            .map_or("application/octet-stream", craft_audio::EncodeFormat::mime_type),
+        ext => ext.and_then(craft_audio::encode_format_for).map_or("application/octet-stream", craft_audio::EncodeFormat::mime_type),
     });
     let blob = Blob::new_with_u8_array_sequence_and_options(&parts, &opts).map_err(js)?;
     let url = Url::create_object_url_with_blob(&blob).map_err(js)?;
-    let a: HtmlAnchorElement = document
-        .create_element("a")
-        .map_err(js)?
-        .dyn_into()
-        .map_err(|_| "not an anchor".to_owned())?;
+    let a: HtmlAnchorElement = document.create_element("a").map_err(js)?.dyn_into().map_err(|_| "not an anchor".to_owned())?;
     a.set_href(&url);
     a.set_download(name);
     a.style().set_property("display", "none").map_err(js)?;
@@ -1302,8 +1281,6 @@ fn trigger_browser_download(name: &str, bytes: &[u8]) -> Result<(), String> {
     let revoke = Closure::once_into_js(move || {
         let _ = Url::revoke_object_url(&url);
     });
-    window
-        .set_timeout_with_callback_and_timeout_and_arguments_0(revoke.unchecked_ref(), 10_000)
-        .map_err(js)?;
+    window.set_timeout_with_callback_and_timeout_and_arguments_0(revoke.unchecked_ref(), 10_000).map_err(js)?;
     Ok(())
 }
