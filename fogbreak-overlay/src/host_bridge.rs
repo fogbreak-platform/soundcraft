@@ -20,6 +20,8 @@ use web_sys::{Blob, BlobPropertyBag, CustomEvent, CustomEventInit, HtmlAnchorEle
 
 pub const ENGINE_NAME: &str = "fogbreak-sound-ui";
 pub const HOST_KEY: &str = "fogbreakSoundUiHost";
+/// The `<canvas>` the studio draws in (see `index.html`).
+pub const CANVAS_ID: &str = "fogbreak_canvas";
 
 const SESSION_EXTS: &[&str] = &[BUNDLE_EXTENSION, soundcraft_model::SESSION_EXTENSION];
 const MIDI_EXTS: &[&str] = &["mid", "midi", "smf"];
@@ -239,20 +241,20 @@ impl HostBridge {
             "commands.describe" | "command.describe" | "describeCommand" => {
                 resolve_result(&call.resolve, &call.reject, describe_command(&call.params));
             }
-            "ui.embedded" | "embedded.set" => {
+            "ui.embedded" | "embedded.set" | "ui.set_embedded" => {
                 resolve_result(&call.resolve, &call.reject, handle_embedded(app, &call.params));
             }
             "view.set" | "ui.view" => {
                 resolve_result(&call.resolve, &call.reject, handle_view(app, &call.params));
             }
-            "plugin.handoff" => {
+            "plugin.handoff" | "plugins.set_handoff" => {
                 resolve_result(&call.resolve, &call.reject, handle_plugin_handoff(app, &call.params));
             }
-            "session.load_fogbreak_json" | "project.load" => {
+            "session.load_fogbreak_json" | "project.load" | "project.load_fogbreak" => {
                 let result = self.load_project(app, &call.params);
                 resolve_result(&call.resolve, &call.reject, result);
             }
-            "session.export_fogbreak_json" | "project.export" => {
+            "session.export_fogbreak_json" | "project.export" | "project.export_fogbreak" => {
                 resolve_value(&call.resolve, &project_bridge::export_payload(&app.engine));
             }
             "audio.import_source_bytes" => {
@@ -443,9 +445,15 @@ fn list_all_commands(app: &mut SoundApp, params: &Value) -> Result<Value, String
             ("io.export", "Export Session Bundle, Audio, MIDI, or Score"),
             ("doc.handoff", "Emit Cross-App Handoff Event"),
             ("commands.describe", "Describe Command Metadata"),
+            ("theme.set", "Set Theme Mode, Preset and Embedded Frame"),
+            ("theme.get", "Report Theme Mode, Preset and Embedded Frame"),
             ("view.set", "Switch View (edit, mix, midi, score, video, surround, audio-health)"),
             ("plugin.handoff", "Hand Plugin Windows to the Host"),
             ("ui.embedded", "Embedded Frame (Hide Menu and Status Bars)"),
+            ("ui.set_embedded", "Embedded Frame (alias of ui.embedded)"),
+            ("plugins.set_handoff", "Hand Plugin Windows to the Host (alias of plugin.handoff)"),
+            ("project.load_fogbreak", "Load Song Studio Project JSON (alias)"),
+            ("project.export_fogbreak", "Export Song Studio Project JSON (alias)"),
             ("session.load_fogbreak_json", "Load Song Studio Project JSON"),
             ("session.export_fogbreak_json", "Export Song Studio Project JSON"),
             ("audio.import_source_bytes", "Register Audio Source Bytes"),
@@ -644,8 +652,13 @@ fn plugin_detail(app: &SoundApp, track: soundcraft_model::TrackId, slot: usize) 
     let insert = if instrument { t.instrument.as_ref() } else { t.mixer.inserts.get(slot).and_then(Option::as_ref) }?;
     Some(json!({
         "trackIndex": index,
-        "trackId": track.0,
+        // Song Studio's own (string) id when the track came from it, else the model id as text.
+        "trackId": project_bridge::track_external_id(session, track.0),
+        "numericTrackId": track.0,
         "trackName": t.name,
+        "kind": if instrument { "instrument" } else { "insert" },
+        "slot": if instrument { 0 } else { slot },
+        "plugin": insert.plugin,
         "slotIndex": if instrument { json!("instrument") } else { json!(slot) },
         "instrument": instrument,
         "pluginId": insert.plugin,
@@ -1244,12 +1257,22 @@ pub fn emit_event(suffix: &str, detail: &Value) {
 }
 
 /// Dispatches `name` (no engine prefix) on the window, for listeners that use Song Studio's names.
+///
+/// It is dispatched on the studio's `<canvas>` and bubbles, so listeners on the canvas, the
+/// document and the window each hear it once; without the canvas it goes to the window.
 fn emit_raw_event(name: &str, detail: &Value) {
     let Some(window) = web_sys::window() else { return };
     let init = CustomEventInit::new();
     init.set_detail(&json_to_js(detail));
-    if let Ok(event) = CustomEvent::new_with_event_init_dict(name, &init) {
-        let _ = window.dispatch_event(&event);
+    init.set_bubbles(true);
+    let Ok(event) = CustomEvent::new_with_event_init_dict(name, &init) else { return };
+    match window.document().and_then(|d| d.get_element_by_id(CANVAS_ID)) {
+        Some(canvas) => {
+            let _ = canvas.dispatch_event(&event);
+        }
+        None => {
+            let _ = window.dispatch_event(&event);
+        }
     }
 }
 

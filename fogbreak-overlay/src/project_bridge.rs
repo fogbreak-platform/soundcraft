@@ -92,7 +92,8 @@ pub struct TrackPayload {
     pub name: String,
     /// `audio`, `instrument`, `aux`, `master` (and `midi`, which SoundCraft also has).
     pub kind: String,
-    /// `[r, g, b]` on export; `[r, g, b]` or `"#RRGGBB"` on input.
+    /// `[r, g, b]` on export; `[r, g, b]` or `"#RRGGBB"` on input (also read as `colorRgb`).
+    #[serde(alias = "colorRgb")]
     pub color_hex_or_rgb: Option<Value>,
     pub volume_db: Option<f64>,
     pub pan: Option<f64>,
@@ -301,6 +302,12 @@ fn remember_id(s: &mut Session, kind: &str, model: u64, foreign: &str) {
     if !foreign.is_empty() && foreign != model.to_string() {
         s.edit.set_flag(&format!("{ID_FLAG}{kind}.{model}={foreign}"), true);
     }
+}
+
+/// Song Studio's id for the track with model id `track`, or the model id as text when the track
+/// did not come from Song Studio.
+pub fn track_external_id(session: &Session, track: u64) -> String {
+    ForeignIds::read(session).get("track", track)
 }
 
 /// The foreign ids a session remembers, by `(kind, model id)`.
@@ -1383,5 +1390,26 @@ mod tests {
         assert_eq!(report.clips, 2);
         // Clips naming one key share one decoded source.
         assert_eq!(e.session().sources.len(), 1);
+    }
+
+    #[test]
+    fn color_rgb_alias_loads_and_track_ids_come_back_as_song_studio_ids() {
+        let mut e = Engine::default();
+        let payload = json!({
+            "version": 1,
+            "projectId": "p-alias",
+            "name": "Alias",
+            "tempoBpm": 120.0,
+            "tracks": [{ "id": "drums-1", "name": "Drums", "kind": "audio", "colorRgb": [239, 90, 75] }]
+        });
+        load_payload(&mut e, &payload, &SourceCache::default()).unwrap();
+        let s = e.session();
+        let track = s.tracks.iter().find(|t| t.name == "Drums").unwrap();
+        assert_eq!(track.color, [239, 90, 75], "colorRgb is read like colorHexOrRgb");
+        assert_eq!(track_external_id(s, track.id.0), "drums-1");
+        let other = s.tracks.iter().find(|t| t.id != track.id).map(|t| t.id.0);
+        if let Some(other) = other {
+            assert_eq!(track_external_id(s, other), other.to_string(), "tracks without a Song Studio id fall back to the model id");
+        }
     }
 }

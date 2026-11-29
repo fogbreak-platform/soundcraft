@@ -26,7 +26,7 @@ mod web_app {
     use std::sync::mpsc::channel;
     use wasm_bindgen::JsCast as _;
 
-    const CANVAS_ID: &str = "fogbreak_canvas";
+    use crate::host_bridge::CANVAS_ID;
     const LOADING_ID: &str = "fogbreak_loading";
     const SESSION_EXTS: &[&str] = &[io::BUNDLE_EXTENSION, soundcraft_model::SESSION_EXTENSION];
     const MIDI_EXTS: &[&str] = &["mid", "midi", "smf"];
