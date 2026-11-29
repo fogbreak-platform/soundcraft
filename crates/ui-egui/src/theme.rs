@@ -2,10 +2,13 @@
 
 use egui::{Color32, FontFamily, FontId};
 use soundcraft_model::EditMode;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 /// Whether the Light palette is active. Dark is the default (the incumbent is dark-only).
 static LIGHT_THEME: AtomicBool = AtomicBool::new(false);
+
+/// The active [`ThemePreset`], as its index in [`ThemePreset::ALL`].
+static PRESET: AtomicU8 = AtomicU8::new(0);
 
 /// Unit tests that change or read the process-wide palette must own it until their assertions
 /// finish. The lock is re-entrant per thread, so a test may hold it and still build apps
@@ -100,6 +103,68 @@ impl ThemeMode {
     pub fn parse(s: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|m| m.id().eq_ignore_ascii_case(s.trim()))
     }
+}
+
+/// A family of palettes: each preset has a Light and a Dark variant, picked by the Appearance setting.
+/// SoundCraft's own studio look is the default; Song Studio is the airier coastal look the browser
+/// host uses when it embeds the studio.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ThemePreset {
+    #[default]
+    Soundcraft,
+    SongStudio,
+}
+
+impl ThemePreset {
+    pub const ALL: [Self; 2] = [Self::Soundcraft, Self::SongStudio];
+
+    /// The id used by hosts and in saved preferences.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Soundcraft => "soundcraft",
+            Self::SongStudio => "song-studio",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Soundcraft => "Studio",
+            Self::SongStudio => "Song Studio",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        let s = s.trim();
+        Self::ALL.into_iter().find(|p| p.id().eq_ignore_ascii_case(s) || p.id().replace('-', "_").eq_ignore_ascii_case(s))
+    }
+
+    /// This preset's palette for the light or the dark appearance.
+    pub const fn tokens(self, light: bool) -> Tokens {
+        match (self, light) {
+            (Self::Soundcraft, false) => Tokens::DARK,
+            (Self::Soundcraft, true) => Tokens::LIGHT,
+            (Self::SongStudio, false) => Tokens::SONG_STUDIO_DARK,
+            (Self::SongStudio, true) => Tokens::SONG_STUDIO_LIGHT,
+        }
+    }
+}
+
+/// Make `preset` the active palette family. The palette changes on the next [`apply`] (the app
+/// applies it on the next frame by itself).
+pub fn set_preset(preset: ThemePreset) {
+    let index = ThemePreset::ALL.iter().position(|p| *p == preset).unwrap_or(0);
+    PRESET.store(u8::try_from(index).unwrap_or(0), Ordering::Relaxed);
+}
+
+/// The active palette family.
+pub fn current_preset() -> ThemePreset {
+    ThemePreset::ALL.get(usize::from(PRESET.load(Ordering::Relaxed))).copied().unwrap_or_default()
+}
+
+/// `#RRGGBB` as a colour, for the tables below.
+const fn hex(rgb: u32) -> Color32 {
+    Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -406,8 +471,196 @@ impl Tokens {
         slot_mark: Color32::from_rgb(92, 95, 102),
     };
 
+    /// Song Studio, light ("Carmel Stone"): white panels on a pale slate ground, slate ink and a
+    /// tideway-cyan accent. Track and clip colours stay saturated against it.
+    pub const SONG_STUDIO_LIGHT: Tokens = Tokens {
+        window_bg: hex(0xF7FAFC),
+        panel_bg: hex(0xFFFFFF),
+        panel_bg2: hex(0xF1F5F9),
+        toolbar_bg: hex(0xF1F5F9),
+        toolbar_group: hex(0xF8FAFC),
+        border: hex(0xCBD5E1),
+        border_light: hex(0xE2E8F0),
+        edge_light: Color32::from_rgba_premultiplied(255, 255, 255, 255),
+        text: hex(0x0F172A),
+        text_dim: hex(0x475569),
+        text_dark: hex(0x0F172A),
+        header_text: hex(0x0F172A),
+        counter_bg: hex(0xE2E8F0),
+        counter_text: hex(0x0F172A),
+        counter_label: hex(0x475569),
+        accent: hex(0x087F9C),
+        accent_dark: hex(0x06667E),
+        mode_on: hex(0x087F9C),
+        mode_on_text: hex(0xFFFFFF),
+        mode_off_text: hex(0x06667E),
+        button: hex(0xFFFFFF),
+        button_hi: hex(0xF1F5F9),
+        button_border: hex(0xCBD5E1),
+        // Name plates carry `text_dark` names, so they stay pale here.
+        name_field: hex(0xE2E8F0),
+        name_field_sel: hex(0xCCEBF2),
+        ruler_bg: hex(0xF1F5F9),
+        ruler_label_bg: hex(0xF1F5F9),
+        ruler_text: hex(0x475569),
+        ruler_tick: hex(0x94A3B8),
+        tempo_ruler: hex(0x0E9F6E),
+        meter_ruler: hex(0x087F9C),
+        marker_ruler: hex(0xE2E8F0),
+        playlist_bg: hex(0xFFFFFF),
+        playlist_alt: hex(0xF8FAFC),
+        grid_line: hex(0xE2E8F0),
+        bar_line: hex(0xCBD5E1),
+        selection: Color32::from_rgba_premultiplied(8, 127, 156, 70),
+        playhead: hex(0xDC2626),
+        insertion: hex(0x0F172A),
+        playback: hex(0x64748B),
+        solo: hex(0xB7791F),
+        mute: hex(0xC2410C),
+        rec: hex(0xDC2626),
+        input: hex(0x15803D),
+        auto_read: hex(0x15803D),
+        auto_write: hex(0xDC2626),
+        auto_touch: hex(0xB45309),
+        auto_latch: hex(0x7C3AED),
+        meter_green: hex(0x16A34A),
+        meter_yellow: hex(0xCA8A04),
+        meter_red: hex(0xDC2626),
+        fader_track: hex(0xCBD5E1),
+        strip_bg: hex(0xF1F5F9),
+        strip_section: hex(0xF8FAFC),
+        slot_bg: hex(0xE2E8F0),
+        automation_line: hex(0x0F172A),
+        menu_bar: hex(0xF1F5F9),
+        group_border: hex(0xCBD5E1),
+        mode_off: hex(0xE2E8F0),
+        mode_shuffle: hex(0xBC302A),
+        mode_spot: hex(0xB05E04),
+        mode_slip: hex(0x2C803E),
+        // A shade deeper than the accent: white labels keep 4.5:1 through the pressed gradient.
+        mode_grid: hex(0x077590),
+        mode_grid_relative: hex(0x7C52B2),
+        counter_off: hex(0xF1F5F9),
+        counter_border: hex(0xCBD5E1),
+        counter_rule: hex(0xCBD5E1),
+        tool_bracket_off: hex(0xCBD5E1),
+        row_selected: hex(0xCCEBF2),
+        visible_dot: hex(0x475569),
+        big_counter_bg: hex(0xE2E8F0),
+        header_selected: hex(0xDDF1F6),
+        strip_selected: hex(0xDDF1F6),
+        marker_text: hex(0x0F172A),
+        playlist_lane: hex(0xF1F5F9),
+        universe_bg: hex(0xF1F5F9),
+        universe_view: hex(0x087F9C),
+        meter_bg: hex(0x1E293B),
+        meter_clip_off: hex(0x5B2B2B),
+        knob_bg: hex(0xFFFFFF),
+        knob_ring: hex(0x94A3B8),
+        knob_pointer: hex(0x0F172A),
+        section_label: hex(0x475569),
+        slot_well: hex(0xE2E8F0),
+        slot_empty: hex(0xF8FAFC),
+        slot_face: [hex(0xFFFFFF), hex(0xF1F5F9)],
+        slot_bypassed: [hex(0xCCEBF2), hex(0xB3E0EA)],
+        slot_mark: hex(0x475569),
+    };
+
+    /// Song Studio, dark ("Monterey Shale"): deep blue-slate panels, pale ink and a bright cyan
+    /// accent; the counters are slate, not neon.
+    pub const SONG_STUDIO_DARK: Tokens = Tokens {
+        window_bg: hex(0x111821),
+        panel_bg: hex(0x16202B),
+        panel_bg2: hex(0x1C2834),
+        toolbar_bg: hex(0x1C2834),
+        toolbar_group: hex(0x111821),
+        border: hex(0x293846),
+        border_light: hex(0x334556),
+        edge_light: Color32::from_rgba_premultiplied(16, 22, 28, 16),
+        text: hex(0xE7EEF3),
+        text_dim: hex(0x94A3B8),
+        text_dark: hex(0x0B1118),
+        header_text: hex(0xE7EEF3),
+        counter_bg: hex(0x0B1118),
+        counter_text: hex(0xEAF3F8),
+        counter_label: hex(0x94A3B8),
+        accent: hex(0x22B8D9),
+        accent_dark: hex(0x087F9C),
+        mode_on: hex(0x22B8D9),
+        mode_on_text: hex(0x0B1118),
+        mode_off_text: hex(0x22B8D9),
+        button: hex(0x1C2834),
+        button_hi: hex(0x243444),
+        button_border: hex(0x293846),
+        name_field: hex(0xE7EEF3),
+        name_field_sel: hex(0xE7EEF3),
+        ruler_bg: hex(0x16202B),
+        ruler_label_bg: hex(0x16202B),
+        ruler_text: hex(0x94A3B8),
+        ruler_tick: hex(0x475569),
+        tempo_ruler: hex(0x1F8A6A),
+        meter_ruler: hex(0x1B7F99),
+        marker_ruler: hex(0x1C2834),
+        playlist_bg: hex(0x111821),
+        playlist_alt: hex(0x16202B),
+        grid_line: hex(0x1E2B38),
+        bar_line: hex(0x293846),
+        selection: Color32::from_rgba_premultiplied(20, 92, 110, 110),
+        playhead: hex(0xF0524A),
+        insertion: hex(0xE7EEF3),
+        playback: hex(0x8A97A8),
+        solo: hex(0xE8C547),
+        mute: hex(0xF0A13A),
+        rec: hex(0xE5484D),
+        input: hex(0x3FBF73),
+        auto_read: hex(0x4ADE80),
+        auto_write: hex(0xF0524A),
+        auto_touch: hex(0xF0B43A),
+        auto_latch: hex(0xA78BFA),
+        meter_green: hex(0x22C55E),
+        meter_yellow: hex(0xEAB308),
+        meter_red: hex(0xEF4444),
+        fader_track: hex(0x0B1118),
+        strip_bg: hex(0x1C2834),
+        strip_section: hex(0x111821),
+        slot_bg: hex(0x0E151D),
+        automation_line: hex(0xEAF3F8),
+        menu_bar: hex(0x111821),
+        group_border: hex(0x293846),
+        mode_off: hex(0x16202B),
+        mode_shuffle: hex(0xF67066),
+        mode_spot: hex(0xEC9426),
+        mode_slip: hex(0x5CC46C),
+        mode_grid: hex(0x22B8D9),
+        mode_grid_relative: hex(0xB086EE),
+        counter_off: hex(0x16202B),
+        counter_border: hex(0x293846),
+        counter_rule: hex(0x1E2B38),
+        tool_bracket_off: hex(0x334556),
+        row_selected: hex(0x1B3A4A),
+        visible_dot: hex(0xCBD5E1),
+        big_counter_bg: hex(0x0B1118),
+        header_selected: hex(0x22374A),
+        strip_selected: hex(0x22374A),
+        marker_text: hex(0xEAF3F8),
+        playlist_lane: hex(0x141D28),
+        universe_bg: hex(0x0E151D),
+        universe_view: hex(0x22B8D9),
+        meter_bg: hex(0x0B1118),
+        meter_clip_off: hex(0x3A1C22),
+        knob_bg: hex(0x16202B),
+        knob_ring: hex(0x64748B),
+        knob_pointer: hex(0xEAF3F8),
+        section_label: hex(0x94A3B8),
+        slot_well: hex(0x0E151D),
+        slot_empty: hex(0x16202B),
+        slot_face: [hex(0x223041), hex(0x192431)],
+        slot_bypassed: [hex(0x1B5C70), hex(0x154A5A)],
+        slot_mark: hex(0x94A3B8),
+    };
+
     pub fn current() -> Tokens {
-        if is_light() { Self::LIGHT } else { Self::DARK }
+        current_preset().tokens(is_light())
     }
 
     /// Fill of the edit-mode key while `mode` is the active one.
@@ -462,6 +715,15 @@ pub fn clip_colors(rgb: [u8; 3], selected: bool) -> (Color32, Color32, Color32) 
         Color32::from_rgb(t(r), t(g), t(b))
     };
     let bar = shade(0.9);
+    if current_preset() == ThemePreset::SongStudio {
+        // Song Studio keeps clips close to their full colour on its pale and slate grounds.
+        return match (is_light(), selected) {
+            (true, false) => (tint(0.18), bar, shade(0.3)),
+            (true, true) => (shade(0.92), bar, tint(0.85)),
+            (false, false) => (shade(0.62), bar, tint(0.55)),
+            (false, true) => (shade(0.85), bar, Color32::from_rgb(11, 17, 24)),
+        };
+    }
     if is_light() {
         // A paler body and a waveform in a deep shade of the clip's own colour.
         return if selected { (tint(0.2), bar, shade(0.22)) } else { (tint(0.45), bar, shade(0.32)) };
@@ -718,5 +980,112 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// WCAG contrast ratio of two opaque colours.
+    fn contrast_ratio(a: Color32, b: Color32) -> f64 {
+        fn lum(c: Color32) -> f64 {
+            let lin = |v: u8| {
+                let v = f64::from(v) / 255.0;
+                if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+        }
+        let (a, b) = (lum(a), lum(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn song_studio_palettes_keep_text_and_controls_readable() {
+        for (name, t) in [("song studio light", Tokens::SONG_STUDIO_LIGHT), ("song studio dark", Tokens::SONG_STUDIO_DARK)] {
+            let text_pairs = [
+                ("text on window", t.text, t.window_bg),
+                ("text on panel", t.text, t.panel_bg),
+                ("text on toolbar", t.text, t.toolbar_bg),
+                ("text on playlist", t.text, t.playlist_bg),
+                ("text on button", t.text, t.button),
+                ("dim text on panel", t.text_dim, t.panel_bg),
+                ("dim text on toolbar", t.text_dim, t.toolbar_bg),
+                ("ruler text", t.ruler_text, t.ruler_bg),
+                ("counter", t.counter_text, t.counter_bg),
+                ("counter label", t.counter_label, t.counter_bg),
+                ("name plate", t.text_dark, t.name_field),
+                ("selected name plate", t.text_dark, t.name_field_sel),
+                ("marker text", t.marker_text, t.marker_ruler),
+                ("section label", t.section_label, t.strip_bg),
+            ];
+            for (what, fg, bg) in text_pairs {
+                let ratio = contrast_ratio(fg, bg);
+                assert!(ratio >= 4.5, "{name}: {what} contrast {ratio:.2} is below 4.5");
+            }
+            let accent = contrast_ratio(t.accent, t.panel_bg);
+            assert!(accent >= 3.0, "{name}: accent contrast {accent:.2} is below 3");
+            let modes = [EditMode::Shuffle, EditMode::Spot, EditMode::Slip, EditMode::Grid, EditMode::GridRelative];
+            for (i, a) in modes.into_iter().enumerate() {
+                let fill = t.edit_mode_on(a);
+                assert_ne!(fill, t.mode_off, "{name}: {a:?} active must differ from inactive");
+                let pressed = crate::widgets::PRESSED_SHADE.map(|k| crate::widgets::shade(fill, k));
+                for face in [fill, pressed[0], pressed[1]] {
+                    let ratio = contrast_ratio(face, t.mode_on_text);
+                    assert!(ratio >= 4.5, "{name}: {a:?} label contrast {ratio:.2} is below 4.5");
+                }
+                for b in &modes[i + 1..] {
+                    assert_ne!(fill, t.edit_mode_on(*b), "{name}: {a:?} and {b:?} share an active colour");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn presets_pick_their_own_palettes_and_leave_the_studio_ones_alone() {
+        let _palette = lock_test_palette();
+        let before = (is_light(), current_preset());
+        assert_eq!(ThemePreset::default(), ThemePreset::Soundcraft);
+        for preset in ThemePreset::ALL {
+            assert_eq!(ThemePreset::parse(preset.id()), Some(preset));
+            assert_eq!(serde_json::to_value(preset).unwrap(), json!(preset.id()));
+        }
+        assert_eq!(ThemePreset::parse("song_studio"), Some(ThemePreset::SongStudio));
+        let ctx = egui::Context::default();
+        for light in [false, true] {
+            set_preset(ThemePreset::Soundcraft);
+            apply(&ctx, light);
+            let studio = Tokens::current();
+            assert_eq!(studio.panel_bg, if light { Tokens::LIGHT.panel_bg } else { Tokens::DARK.panel_bg });
+            set_preset(ThemePreset::SongStudio);
+            apply(&ctx, light);
+            let song = Tokens::current();
+            let expected = if light { Tokens::SONG_STUDIO_LIGHT } else { Tokens::SONG_STUDIO_DARK };
+            assert_eq!(song.window_bg, expected.window_bg);
+            assert_ne!(song.window_bg, studio.window_bg, "Song Studio must look different (light: {light})");
+            assert_eq!(ctx.global_style().visuals.panel_fill, expected.panel_bg, "apply uses the preset's palette");
+        }
+        set_preset(before.1);
+        apply(&ctx, before.0);
+    }
+
+    #[test]
+    fn song_studio_track_colours_stand_out_from_the_lanes() {
+        let _palette = lock_test_palette();
+        let before = (is_light(), current_preset());
+        let ctx = egui::Context::default();
+        let colours = [[0xEF, 0x5A, 0x4B], [0xF5, 0x82, 0x31], [0xE0, 0xA8, 0x2E], [0x14, 0xB8, 0xA6], [0x3B, 0x82, 0xF6], [0x8B, 0x5C, 0xF6], [0xEC, 0x48, 0x99], [0x22, 0xC5, 0x5E], [0xA1, 0x88, 0x7F]];
+        for light in [false, true] {
+            set_preset(ThemePreset::Soundcraft);
+            apply(&ctx, light);
+            let studio: Vec<_> = colours.iter().map(|c| clip_colors(*c, false).0).collect();
+            set_preset(ThemePreset::SongStudio);
+            apply(&ctx, light);
+            let lane = Tokens::current().playlist_bg;
+            for (c, studio_body) in colours.iter().zip(studio) {
+                let (body, _, wave) = clip_colors(*c, false);
+                let sat = |x: Color32| i32::from(x.r().max(x.g()).max(x.b())) - i32::from(x.r().min(x.g()).min(x.b()));
+                assert!(sat(body) > sat(studio_body), "{c:?}: Song Studio clips are more vivid than the studio's (light: {light})");
+                assert!(contrast_ratio(body, lane) > 1.2, "{c:?}: clip body must stand off the lane (light: {light})");
+                assert!(contrast_ratio(wave, body) >= 2.0, "{c:?}: waveform must read on the clip (light: {light})");
+            }
+        }
+        set_preset(before.1);
+        apply(&ctx, before.0);
     }
 }

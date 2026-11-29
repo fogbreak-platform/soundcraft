@@ -141,7 +141,12 @@ pub fn definitions(system_fonts: bool) -> FontDefinitions {
 /// runtime started with has it; SoundCraft's own bold family serves as that one. A family left out draws missing-glyph
 /// boxes.
 pub fn install(ctx: &egui::Context, system_fonts: bool) {
-    let mut fonts = definitions(system_fonts);
+    install_definitions(ctx, definitions(system_fonts));
+}
+
+/// Gives the context `fonts` as [`install`] does, filling in the framework's chrome families
+/// (signature, semibold) from the proportional and bold ones when `fonts` leaves them out.
+pub fn install_definitions(ctx: &egui::Context, mut fonts: FontDefinitions) {
     let proportional = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     let bold = fonts.families.get(&FontFamily::Name("bold".into())).cloned().unwrap_or_else(|| proportional.clone());
     fonts.families.entry(craft_ui::fonts::FontRef::signature().family()).or_insert(proportional);

@@ -7,6 +7,10 @@
     clippy::unreachable
 )]
 
+mod project_bridge;
+
+#[cfg(target_arch = "wasm32")]
+mod fonts;
 #[cfg(target_arch = "wasm32")]
 mod host_bridge;
 #[cfg(target_arch = "wasm32")]
@@ -21,6 +25,7 @@ mod web_app {
     use soundcraft_ui_egui::localization::{self, Language};
     use soundcraft_ui_egui::localized_format;
     use soundcraft_ui_egui::sampler_window::SampleRead;
+    use soundcraft_ui_egui::theme::ThemePreset;
     use soundcraft_ui_egui::{ControlRequest, Services, SoundApp};
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -183,8 +188,6 @@ mod web_app {
         }
 
         fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-            let dark = !soundcraft_ui_egui::theme::wants_light(ui.ctx(), self.app.ui.theme);
-            theme::apply_palette(ui.ctx(), dark);
             self.app.ui(ui);
         }
     }
@@ -242,9 +245,14 @@ mod web_app {
                             soundcraft_engine::demo::demo_engine()
                         };
                         let player = soundcraft_playback::Player::new(Arc::new(engine.session().clone()));
-                        let app = SoundApp::new(engine, Some(player), Services::default()).with_control(rx);
+                        let mut app = SoundApp::new(engine, Some(player), Services::default()).with_control(rx);
+                        // Song Studio's typography; the app installs it on its first frame.
+                        app.set_custom_fonts(crate::fonts::definitions());
+                        let q = query();
+                        app.ui.embedded_chrome = q.contains("embedded");
+                        let preset = if q.contains("preset=soundcraft") { ThemePreset::Soundcraft } else { theme::DEFAULT_PRESET };
                         let dark = !soundcraft_ui_egui::theme::wants_light(&cc.egui_ctx, app.ui.theme);
-                        theme::apply_palette(&cc.egui_ctx, dark);
+                        theme::set_preset(&cc.egui_ctx, preset, dark);
                         Ok(Box::new(FogbreakSoundShell {
                             app,
                             bridge,

@@ -1,8 +1,30 @@
 use super::{Color32, Sense, SoundApp, Stroke, Tokens, Ui, json, mono, pos2, vec2};
 use std::io::Write as _;
 
+/// With the host drawing plugin windows, moves every plugin window request but the Sampler's to
+/// `plugin_handoff` for it, so the built-in window is never drawn.
+pub(crate) fn hand_off_plugin_windows(app: &mut SoundApp) {
+    if !app.ui.external_plugin_windows {
+        return;
+    }
+    let session = app.engine.session();
+    let (native, handed): (Vec<_>, Vec<_>) = std::mem::take(&mut app.ui.plugin_windows).into_iter().partition(|&(track, slot)| {
+        let plugin = session.track(track).and_then(|t| {
+            if slot == soundcraft_mix::INSTRUMENT_SLOT { t.instrument.as_ref() } else { t.mixer.inserts.get(slot).and_then(Option::as_ref) }
+        });
+        plugin.is_none_or(|p| p.plugin == crate::sampler_window::SAMPLER)
+    });
+    app.ui.plugin_windows = native;
+    for request in handed {
+        if !app.ui.plugin_handoff.contains(&request) {
+            app.ui.plugin_handoff.push(request);
+        }
+    }
+}
+
 /// Draw plugin windows for instrument and insert slots that still exist, removing closed ones from the list.
 pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
+    hand_off_plugin_windows(app);
     let wins = app.ui.plugin_windows.clone();
     let mut keep = Vec::new();
     for (tid, slot) in wins {

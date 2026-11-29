@@ -68,6 +68,8 @@ mod services;
 mod state;
 
 #[cfg(test)]
+mod embedded_tests;
+#[cfg(test)]
 mod exit_hook_tests;
 
 #[cfg(test)]
@@ -181,6 +183,17 @@ pub struct UiState {
     pub ui_scale: f32,
     /// MIDI input ports switched off in Setup, by name (all others are used).
     pub midi_inputs_off: Vec<String>,
+    /// Embedded in a host page that draws its own menus and status: the in-window menu bar and
+    /// the Edit window's status bar are left out. Set by the host at run time, never saved.
+    #[serde(skip)]
+    pub embedded_chrome: bool,
+    /// The host opens plugin windows itself: a request to open a plugin window (other than the
+    /// Sampler's) is queued in `plugin_handoff` for the host instead of drawn. Never saved.
+    #[serde(skip)]
+    pub external_plugin_windows: bool,
+    /// Plugin windows (track, slot) handed to the host, oldest first; the host drains it.
+    #[serde(skip)]
+    pub plugin_handoff: Vec<(TrackId, usize)>,
 }
 
 impl Default for UiState {
@@ -250,6 +263,9 @@ impl Default for UiState {
             window_maximized: false,
             ui_scale: 1.0,
             midi_inputs_off: Vec::new(),
+            embedded_chrome: false,
+            external_plugin_windows: false,
+            plugin_handoff: Vec::new(),
         }
     }
 }
@@ -445,10 +461,12 @@ pub struct SoundApp {
     last_rev: u64,
     fonts_ready: bool,
     fonts_installed: bool,
+    /// Fonts a host supplies in place of [`fonts::definitions`]; installed on the first frame.
+    custom_fonts: Option<egui::FontDefinitions>,
     /// Whether the system fonts are loaded next to the bundled ones; set before the first frame.
     system_fonts: bool,
     /// The palette last applied to the context (light?), so visuals are set only on a change.
-    theme_applied: Option<bool>,
+    theme_applied: Option<(bool, theme::ThemePreset)>,
     /// Last panel host context, used to cancel renderer-owned gestures on explicit replacement.
     pub(crate) docking_context: Option<egui::Context>,
     /// The workspaces and panel specs the Edit and Mix docks show.
