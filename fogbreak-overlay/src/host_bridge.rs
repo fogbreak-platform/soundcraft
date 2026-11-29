@@ -1,14 +1,14 @@
 #![cfg(target_arch = "wasm32")]
 
+use crate::project_bridge::{self, SourceCache};
 use crate::theme;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use js_sys::{Array, Function, JSON, Object, Promise, Reflect, Uint8Array};
 use serde_json::{Value, json};
-use soundcraft_engine::io::{
-    BUNDLE_EXTENSION, Bounce, export_midi, import_audio_bytes, import_midi_bytes, session_bundle, write_file,
-};
-use soundcraft_ui_egui::{ControlRequest, SoundApp};
+use soundcraft_engine::io::{BUNDLE_EXTENSION, Bounce, export_midi, import_audio_bytes, import_midi_bytes, session_bundle, write_file};
+use soundcraft_ui_egui::theme::ThemePreset;
+use soundcraft_ui_egui::{ControlRequest, MainWindow, SoundApp};
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
@@ -20,6 +20,8 @@ use web_sys::{Blob, BlobPropertyBag, CustomEvent, CustomEventInit, HtmlAnchorEle
 
 pub const ENGINE_NAME: &str = "fogbreak-sound-ui";
 pub const HOST_KEY: &str = "fogbreakSoundUiHost";
+/// The `<canvas>` the studio draws in (see `index.html`).
+pub const CANVAS_ID: &str = "fogbreak_canvas";
 
 const SESSION_EXTS: &[&str] = &[BUNDLE_EXTENSION, soundcraft_model::SESSION_EXTENSION];
 const MIDI_EXTS: &[&str] = &["mid", "midi", "smf"];
@@ -52,7 +54,19 @@ struct BridgeInner {
     ready_sent: bool,
     last_dirty: Option<bool>,
     last_rev: u64,
+    /// Audio Song Studio registered once by `sourceKey`, for clips in later project loads.
+    sources: SourceCache,
+    /// The audio output while another Fogbreak mode owns playback (`audio.set_host_mute`).
+    parked_player: Option<soundcraft_playback::Player>,
+    /// The revision `session-changed` last reported, or a project load set without reporting.
+    reported_rev: Option<u64>,
+    /// A revision not yet reported, and when (egui time, seconds) it was first seen.
+    change_pending: Option<(u64, f64)>,
 }
+
+/// How long the session must stay unchanged before `session-changed` is sent, so a drag sends
+/// one event and not one per frame.
+const CHANGE_DEBOUNCE_SECS: f64 = 0.25;
 
 #[derive(Clone)]
 pub struct HostBridge {
@@ -81,11 +95,7 @@ pub fn deliver_file(name: &str, bytes: &[u8]) -> Result<(), String> {
 
 impl HostBridge {
     pub fn install(ctx: &egui::Context, control_tx: Sender<ControlRequest>) -> Self {
-        let inner = Rc::new(RefCell::new(BridgeInner {
-            ctx: Some(ctx.clone()),
-            control_tx: Some(control_tx),
-            ..BridgeInner::default()
-        }));
+        let inner = Rc::new(RefCell::new(BridgeInner { ctx: Some(ctx.clone()), control_tx: Some(control_tx), ..BridgeInner::default() }));
         attach_window_api(&inner);
         Self { inner }
     }
@@ -103,7 +113,57 @@ impl HostBridge {
             self.dispatch_call(app, ctx, call);
         }
         self.drain_native_replies();
+        self.emit_plugin_handoffs(app);
         self.emit_dirty_if_changed(app);
+        self.emit_session_changed(app, ctx);
+    }
+
+    /// Plugin windows SoundCraft handed over (`plugin.handoff {external: true}`) go to the page as
+    /// `plugin-open` events, for Song Studio to open its own plugin window over the canvas.
+    fn emit_plugin_handoffs(&self, app: &mut SoundApp) {
+        for (track, slot) in std::mem::take(&mut app.ui.plugin_handoff) {
+            let Some(detail) = plugin_detail(app, track, slot) else { continue };
+            emit_event("plugin-open", &detail);
+            emit_raw_event("plugin-open", &detail);
+            emit_raw_event("fogbreak-studio-plugin-open", &detail);
+        }
+    }
+
+    /// Sends `session-changed {rev, dirty}` once the document has settled after an edit made in
+    /// the canvas. A project load from the host moves the baseline without an event.
+    fn emit_session_changed(&self, app: &SoundApp, ctx: &egui::Context) {
+        let rev = app.engine.revision;
+        let now = ctx.input(|i| i.time);
+        let due = {
+            let mut st = self.inner.borrow_mut();
+            let reported = *st.reported_rev.get_or_insert(rev);
+            if rev == reported {
+                st.change_pending = None;
+                false
+            } else {
+                match st.change_pending {
+                    Some((pending, since)) if pending == rev => {
+                        if now - since >= CHANGE_DEBOUNCE_SECS {
+                            st.reported_rev = Some(rev);
+                            st.change_pending = None;
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    _ => {
+                        st.change_pending = Some((rev, now));
+                        false
+                    }
+                }
+            }
+        };
+        if due {
+            emit_event("session-changed", &json!({ "rev": rev, "dirty": app.engine.is_dirty() }));
+            emit_raw_event("session-changed", &json!({ "rev": rev, "dirty": app.engine.is_dirty() }));
+        } else if self.inner.borrow().change_pending.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(CHANGE_DEBOUNCE_SECS));
+        }
     }
 
     pub fn mark_ready(&self, ctx: &egui::Context) {
@@ -181,6 +241,45 @@ impl HostBridge {
             "commands.describe" | "command.describe" | "describeCommand" => {
                 resolve_result(&call.resolve, &call.reject, describe_command(&call.params));
             }
+            "ui.embedded" | "embedded.set" | "ui.set_embedded" => {
+                resolve_result(&call.resolve, &call.reject, handle_embedded(app, &call.params));
+            }
+            "view.set" | "ui.view" => {
+                resolve_result(&call.resolve, &call.reject, handle_view(app, &call.params));
+            }
+            "plugin.handoff" | "plugins.set_handoff" => {
+                resolve_result(&call.resolve, &call.reject, handle_plugin_handoff(app, &call.params));
+            }
+            "session.load_fogbreak_json" | "project.load" | "project.load_fogbreak" => {
+                let result = self.load_project(app, &call.params);
+                resolve_result(&call.resolve, &call.reject, result);
+            }
+            "session.export_fogbreak_json" | "project.export" | "project.export_fogbreak" => {
+                resolve_value(&call.resolve, &project_bridge::export_payload(&app.engine));
+            }
+            "audio.import_source_bytes" => {
+                let result = self.import_source(&call.params);
+                resolve_result(&call.resolve, &call.reject, result);
+            }
+            "audio.remove_source" => {
+                let result = self.remove_source(&call.params);
+                resolve_result(&call.resolve, &call.reject, result);
+            }
+            "audio.set_host_mute" => {
+                let result = self.set_host_mute(app, &call.params);
+                resolve_result(&call.resolve, &call.reject, result);
+            }
+            "transport.sync" => {
+                resolve_result(&call.resolve, &call.reject, handle_transport_sync(app, &call.params));
+            }
+            // Edits from Song Studio's plugin window run now, not on the next control-channel
+            // pass, so the DSP hears them this frame.
+            m if m.starts_with("mix.") => {
+                let id = if m == "mix.insert_add" { "mix.insert" } else { m };
+                let result = app.run(id, call.params.clone()).map_err(|e| e.to_string());
+                ctx.request_repaint();
+                resolve_result(&call.resolve, &call.reject, result);
+            }
             "ui.theme" | "theme.get" | "theme.set" => {
                 resolve_result(&call.resolve, &call.reject, handle_theme(app, ctx, &call.method, &call.params));
             }
@@ -201,6 +300,75 @@ impl HostBridge {
         }
     }
 
+    fn load_project(&self, app: &mut SoundApp, params: &Value) -> Result<Value, String> {
+        // `{payload: {...}}`, `{json: "..."}` or the payload itself.
+        let payload = match params.get("payload").or_else(|| params.get("project")) {
+            Some(Value::String(text)) => serde_json::from_str(text).map_err(|e| format!("invalid project JSON: {e}"))?,
+            Some(value) => value.clone(),
+            None => match params.get("json") {
+                Some(Value::String(text)) => serde_json::from_str(text).map_err(|e| format!("invalid project JSON: {e}"))?,
+                _ => params.clone(),
+            },
+        };
+        let _ = app.run("transport.stop", json!({}));
+        let report = {
+            let st = self.inner.borrow();
+            project_bridge::load_payload(&mut app.engine, &payload, &st.sources)?
+        };
+        app.document_replaced();
+        // The load is the host's own change: report later edits only.
+        {
+            let mut st = self.inner.borrow_mut();
+            st.reported_rev = Some(app.engine.revision);
+            st.change_pending = None;
+        }
+        let report = serde_json::to_value(&report).map_err(|e| e.to_string())?;
+        emit_event("open", &json!({ "name": app.engine.session().name, "projectBridge": true, "report": report }));
+        Ok(json!({ "ok": true, "rev": app.engine.revision, "report": report }))
+    }
+
+    fn import_source(&self, params: &Value) -> Result<Value, String> {
+        let key = params
+            .get("sourceKey")
+            .or_else(|| params.get("key"))
+            .and_then(Value::as_str)
+            .filter(|k| !k.is_empty())
+            .ok_or("missing `sourceKey`")?
+            .to_owned();
+        let name = params.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()).unwrap_or(&key).to_owned();
+        let bytes = decode_import_bytes(params, &name)?;
+        let byte_length = bytes.len();
+        let mut st = self.inner.borrow_mut();
+        let replaced = st.sources.contains(&key);
+        st.sources.insert(key.clone(), name, bytes);
+        Ok(json!({ "ok": true, "sourceKey": key, "byteLength": byte_length, "replaced": replaced, "sources": st.sources.len() }))
+    }
+
+    /// Forgets a registered source (`audio.remove_source {sourceKey}`); loaded clips keep theirs.
+    fn remove_source(&self, params: &Value) -> Result<Value, String> {
+        let key = params.get("sourceKey").or_else(|| params.get("key")).and_then(Value::as_str).ok_or("missing `sourceKey`")?;
+        let mut st = self.inner.borrow_mut();
+        let removed = st.sources.remove(key);
+        Ok(json!({ "removed": removed, "sources": st.sources.len(), "empty": st.sources.is_empty() }))
+    }
+
+    /// Releases the audio output (`muted: true`) while another mode plays, and takes it back.
+    fn set_host_mute(&self, app: &mut SoundApp, params: &Value) -> Result<Value, String> {
+        let muted = params.get("muted").and_then(Value::as_bool).ok_or("missing `muted`")?;
+        let mut st = self.inner.borrow_mut();
+        if muted {
+            if let Some(player) = app.player.take() {
+                player.stop();
+                st.parked_player = Some(player);
+            }
+        } else if let Some(player) = st.parked_player.take() {
+            player.update_session(app.engine.session_arc());
+            app.player = Some(player);
+        }
+        let has_output = app.player.is_some() || st.parked_player.is_some();
+        Ok(json!({ "muted": app.player.is_none(), "hasOutput": has_output }))
+    }
+
     fn forward_to_sound_app(&self, ctx: &egui::Context, call: PendingCall) {
         let Some(tx) = self.inner.borrow().control_tx.clone() else {
             reject_str(&call.reject, "control channel unavailable");
@@ -212,11 +380,7 @@ impl HostBridge {
             reject_str(&call.reject, "control channel closed");
             return;
         }
-        self.inner.borrow_mut().native.push(PendingNative {
-            rx,
-            resolve: call.resolve,
-            reject: call.reject,
-        });
+        self.inner.borrow_mut().native.push(PendingNative { rx, resolve: call.resolve, reject: call.reject });
         ctx.request_repaint();
     }
 }
@@ -281,6 +445,21 @@ fn list_all_commands(app: &mut SoundApp, params: &Value) -> Result<Value, String
             ("io.export", "Export Session Bundle, Audio, MIDI, or Score"),
             ("doc.handoff", "Emit Cross-App Handoff Event"),
             ("commands.describe", "Describe Command Metadata"),
+            ("theme.set", "Set Theme Mode, Preset and Embedded Frame"),
+            ("theme.get", "Report Theme Mode, Preset and Embedded Frame"),
+            ("view.set", "Switch View (edit, mix, midi, score, video, surround, audio-health)"),
+            ("plugin.handoff", "Hand Plugin Windows to the Host"),
+            ("ui.embedded", "Embedded Frame (Hide Menu and Status Bars)"),
+            ("ui.set_embedded", "Embedded Frame (alias of ui.embedded)"),
+            ("plugins.set_handoff", "Hand Plugin Windows to the Host (alias of plugin.handoff)"),
+            ("project.load_fogbreak", "Load Song Studio Project JSON (alias)"),
+            ("project.export_fogbreak", "Export Song Studio Project JSON (alias)"),
+            ("session.load_fogbreak_json", "Load Song Studio Project JSON"),
+            ("session.export_fogbreak_json", "Export Song Studio Project JSON"),
+            ("audio.import_source_bytes", "Register Audio Source Bytes"),
+            ("audio.remove_source", "Forget a Registered Audio Source"),
+            ("audio.set_host_mute", "Release or Take Back Audio Output"),
+            ("transport.sync", "Follow the Host Transport"),
         ] {
             if matches_filter(filter_lower.as_deref(), id, label, "Host Bridge") {
                 arr.push(json!({
@@ -334,6 +513,13 @@ fn describe_command(params: &Value) -> Result<Value, String> {
 
 fn capabilities_json() -> Value {
     json!({
+        "projectBridge": true,
+        "embeddedChrome": true,
+        "songStudioPreset": true,
+        "pluginHandoff": true,
+        "viewSet": true,
+        "hostMute": true,
+        "transportSync": true,
         "execute": true,
         "commands": true,
         "listCommands": true,
@@ -347,32 +533,176 @@ fn capabilities_json() -> Value {
     })
 }
 
-fn handle_theme(app: &mut SoundApp, ctx: &egui::Context, method: &str, params: &Value) -> Result<Value, String> {
-    let want_get = method == "theme.get" || (params.get("mode").is_none() && params.get("dark").is_none());
-    if want_get {
-        let light = soundcraft_ui_egui::theme::wants_light(ctx, app.ui.theme);
-        return Ok(json!({
-            "mode": app.ui.theme.id(),
-            "theme": if light { "light" } else { "dark" },
-            "dark": !light,
-        }));
-    }
-    let next_params = if let Some(dark) = params.get("dark").and_then(Value::as_bool) {
-        json!({ "mode": if dark { "dark" } else { "light" } })
-    } else {
-        params.clone()
-    };
-    let result = app.run("ui.theme", next_params).map_err(|e| e.to_string())?;
+fn theme_state(app: &SoundApp, ctx: &egui::Context) -> Value {
     let light = soundcraft_ui_egui::theme::wants_light(ctx, app.ui.theme);
-    soundcraft_ui_egui::theme::apply(ctx, light);
-    theme::apply_palette(ctx, !light);
-    let payload = json!({
-        "mode": result.get("mode").and_then(Value::as_str).unwrap_or(app.ui.theme.id()),
+    json!({
+        "mode": app.ui.theme.id(),
         "theme": if light { "light" } else { "dark" },
         "dark": !light,
-    });
+        "preset": soundcraft_ui_egui::theme::current_preset().id(),
+        "embedded": app.ui.embedded_chrome,
+    })
+}
+
+fn handle_theme(app: &mut SoundApp, ctx: &egui::Context, method: &str, params: &Value) -> Result<Value, String> {
+    let changes = ["mode", "dark", "preset", "embedded"].iter().any(|k| params.get(*k).is_some());
+    if method == "theme.get" || !changes {
+        return Ok(theme_state(app, ctx));
+    }
+    // Validate everything before changing anything.
+    let preset = match params.get("preset") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let id = v.as_str().ok_or("`preset` must be a string")?;
+            Some(ThemePreset::parse(id).ok_or_else(|| format!("unknown preset `{id}` (soundcraft, song-studio)"))?)
+        }
+    };
+    let embedded = match params.get("embedded") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_bool().ok_or("`embedded` must be true or false")?),
+    };
+    let mode = if let Some(dark) = params.get("dark").and_then(Value::as_bool) {
+        Some(json!({ "mode": if dark { "dark" } else { "light" } }))
+    } else {
+        params.get("mode").filter(|m| !m.is_null()).map(|m| json!({ "mode": m }))
+    };
+    if let Some(mode) = mode {
+        app.run("ui.theme", mode).map_err(|e| e.to_string())?;
+    }
+    if let Some(embedded) = embedded {
+        app.ui.embedded_chrome = embedded;
+    }
+    let light = soundcraft_ui_egui::theme::wants_light(ctx, app.ui.theme);
+    theme::set_preset(ctx, preset.unwrap_or_else(soundcraft_ui_egui::theme::current_preset), !light);
+    ctx.request_repaint();
+    let payload = theme_state(app, ctx);
     emit_event("theme", &payload);
     Ok(payload)
+}
+
+fn handle_embedded(app: &mut SoundApp, params: &Value) -> Result<Value, String> {
+    if let Some(v) = params.get("enabled").or_else(|| params.get("embedded")) {
+        app.ui.embedded_chrome = v.as_bool().ok_or("`enabled` must be true or false")?;
+    }
+    Ok(json!({ "enabled": app.ui.embedded_chrome }))
+}
+
+/// `view.set {mode, mixSeparate?}`: brings the asked-for view to the front.
+fn handle_view(app: &mut SoundApp, params: &Value) -> Result<Value, String> {
+    let mode = params.get("mode").or_else(|| params.get("view")).and_then(Value::as_str).ok_or("missing `mode`")?;
+    let mix_separate = params.get("mixSeparate").and_then(Value::as_bool);
+    let ui = &mut app.ui;
+    match mode {
+        "edit" => {
+            ui.window = MainWindow::Edit;
+            if mix_separate == Some(false) {
+                ui.mix_separate = false;
+            }
+        }
+        "mix" => {
+            if mix_separate == Some(true) {
+                ui.mix_separate = true;
+            } else {
+                ui.mix_separate = false;
+                ui.window = MainWindow::Mix;
+            }
+        }
+        "midi" => {
+            if !ui.mix_separate {
+                ui.window = MainWindow::Edit;
+            }
+            ui.show_midi_editor = true;
+        }
+        "score" => ui.show_score = true,
+        "video" => ui.show_video = true,
+        "surround" => app.extra.show_renderer = true,
+        "audio-health" => {
+            app.audio_health_report = None;
+            ui.show_audio_health = true;
+        }
+        other => return Err(format!("unknown view `{other}` (edit, mix, midi, score, video, surround, audio-health)")),
+    }
+    let window = if app.ui.mix_separate { MainWindow::Edit } else { app.ui.window };
+    let payload = json!({
+        "mode": mode,
+        "window": if window == MainWindow::Mix { "mix" } else { "edit" },
+        "mixSeparate": app.ui.mix_separate,
+    });
+    emit_event("view", &payload);
+    Ok(payload)
+}
+
+/// `plugin.handoff {external}`: whether Song Studio draws plugin windows (all but the Sampler's).
+fn handle_plugin_handoff(app: &mut SoundApp, params: &Value) -> Result<Value, String> {
+    if let Some(v) = params.get("external").or_else(|| params.get("enabled")) {
+        let external = v.as_bool().ok_or("`external` must be true or false")?;
+        app.ui.external_plugin_windows = external;
+        if !external {
+            app.ui.plugin_handoff.clear();
+        }
+    }
+    Ok(json!({ "external": app.ui.external_plugin_windows, "native": ["sampler", "audiosuite", "score", "video", "color-palette", "surround"] }))
+}
+
+fn plugin_detail(app: &SoundApp, track: soundcraft_model::TrackId, slot: usize) -> Option<Value> {
+    let session = app.engine.session();
+    let index = session.track_index(track)?;
+    let t = session.track(track)?;
+    let instrument = slot == soundcraft_mix::INSTRUMENT_SLOT;
+    let insert = if instrument { t.instrument.as_ref() } else { t.mixer.inserts.get(slot).and_then(Option::as_ref) }?;
+    Some(json!({
+        "trackIndex": index,
+        // Song Studio's own (string) id when the track came from it, else the model id as text.
+        "trackId": project_bridge::track_external_id(session, track.0),
+        "numericTrackId": track.0,
+        "trackName": t.name,
+        "kind": if instrument { "instrument" } else { "insert" },
+        "slot": if instrument { 0 } else { slot },
+        "plugin": insert.plugin,
+        "slotIndex": if instrument { json!("instrument") } else { json!(slot) },
+        "instrument": instrument,
+        "pluginId": insert.plugin,
+        "bypassed": insert.bypass,
+        "preset": insert.preset,
+        "params": insert.params,
+    }))
+}
+
+/// `transport.sync {playing?, beat?, loop?, loopStartBeat?, loopEndBeat?}`: follows Song Studio's
+/// transport, in beats of this session's tempo map.
+fn handle_transport_sync(app: &mut SoundApp, params: &Value) -> Result<Value, String> {
+    let beat = params.get("beat").and_then(Value::as_f64);
+    let at = beat.map(|b| project_bridge::beat_to_samples(app.engine.session(), b));
+    if let Some(looped) = params.get("loop").and_then(Value::as_bool) {
+        app.run("options.loop_playback", json!({ "value": looped })).map_err(|e| e.to_string())?;
+    }
+    let loop_start = params.get("loopStartBeat").and_then(Value::as_f64);
+    let loop_end = params.get("loopEndBeat").and_then(Value::as_f64);
+    if let (Some(a), Some(b)) = (loop_start, loop_end)
+        && b > a
+    {
+        let s = app.engine.session();
+        let (start, end) = (project_bridge::beat_to_samples(s, a), project_bridge::beat_to_samples(s, b));
+        app.engine.session_mut().edit.selection = soundcraft_time::Range::new(start, end);
+    }
+    match params.get("playing").and_then(Value::as_bool) {
+        Some(true) => {
+            let p = at.map_or_else(|| json!({}), |at| json!({ "from": at }));
+            app.run("transport.play", p).map_err(|e| e.to_string())?;
+        }
+        Some(false) => {
+            app.run("transport.stop", json!({})).map_err(|e| e.to_string())?;
+            if let Some(at) = at {
+                app.run("transport.locate", json!({ "at": at })).map_err(|e| e.to_string())?;
+            }
+        }
+        None => {
+            if let Some(at) = at {
+                app.run("transport.locate", json!({ "at": at })).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    Ok(json!({ "ok": true, "beat": beat, "samples": at }))
 }
 
 fn supported_formats() -> Value {
@@ -415,12 +745,7 @@ fn decode_import_bytes(params: &Value, name: &str) -> Result<Vec<u8>, String> {
 }
 
 fn handle_import(app: &mut SoundApp, params: &Value) -> Result<Value, String> {
-    let name = params
-        .get("name")
-        .or_else(|| params.get("filename"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("import.bin");
+    let name = params.get("name").or_else(|| params.get("filename")).and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or("import.bin");
     let bytes = decode_import_bytes(params, name)?;
     let ext = name.rsplit_once('.').map(|(_, x)| x.to_ascii_lowercase()).unwrap_or_default();
     let kind = params.get("kind").and_then(Value::as_str).unwrap_or_else(|| {
@@ -513,9 +838,8 @@ fn export_midi_file(app: &SoundApp, name: String, download: bool) -> Result<Valu
 fn export_score_file(app: &mut SoundApp, fmt: &str, name: String, download: bool) -> Result<Value, String> {
     let cmd = if fmt == "svg" { "file.export_score_svg" } else { "file.export_score_musicxml" };
     let mime = if fmt == "svg" { "image/svg+xml" } else { "application/vnd.recordare.musicxml+xml" };
-    let (_, bytes) = run_with_captured_delivery(download, || {
-        app.engine.execute(cmd, &json!({ "path": &name })).map(|_| ()).map_err(|e| e.to_string())
-    })?;
+    let (_, bytes) =
+        run_with_captured_delivery(download, || app.engine.execute(cmd, &json!({ "path": &name })).map(|_| ()).map_err(|e| e.to_string()))?;
     Ok(json!({
         "ok": true,
         "format": fmt,
@@ -563,9 +887,7 @@ fn run_with_captured_delivery(download: bool, f: impl FnOnce() -> Result<(), Str
     CAPTURE_EXPORT.with(|c| c.set(false));
     DOWNLOAD_ON_CAPTURE.with(|d| d.set(true));
     res?;
-    CAPTURED_FILE
-        .with(|slot| slot.borrow_mut().take())
-        .ok_or_else(|| "export completed without output bytes".to_owned())
+    CAPTURED_FILE.with(|slot| slot.borrow_mut().take()).ok_or_else(|| "export completed without output bytes".to_owned())
 }
 
 fn sanitize_base_name(raw: &str) -> String {
@@ -594,6 +916,14 @@ fn attach_window_api(inner: &Rc<RefCell<BridgeInner>>) {
     bind_open(&host, inner);
     bind_handoff(&host, inner);
     bind_theme_arg(&host, "setTheme", inner);
+    bind_view(&host, inner);
+    bind_flag(&host, "setPluginHandoff", "plugin.handoff", "external", inner);
+    bind_flag(&host, "setEmbedded", "ui.embedded", "enabled", inner);
+    bind_flag(&host, "setHostMute", "audio.set_host_mute", "muted", inner);
+    bind_object_method(&host, "loadProjectJson", "session.load_fogbreak_json", "payload", inner);
+    bind_no_arg(&host, "exportProjectJson", "session.export_fogbreak_json", inner);
+    bind_object_method(&host, "syncTransport", "transport.sync", "beat", inner);
+    bind_import_source(&host, inner);
 
     let theme_obj = build_theme_object(inner);
     let _ = Reflect::set(&host, &JsValue::from_str("theme"), &theme_obj);
@@ -646,10 +976,7 @@ fn parse_io_import_args(arg0: &JsValue, arg1: &JsValue) -> Value {
     if let Some(filename) = arg0.as_string() {
         return bytes_to_import_params(filename, arg1);
     }
-    let name = Reflect::get(arg0, &JsValue::from_str("name"))
-        .ok()
-        .and_then(|v| v.as_string())
-        .unwrap_or_else(|| "import.bin".to_owned());
+    let name = Reflect::get(arg0, &JsValue::from_str("name")).ok().and_then(|v| v.as_string()).unwrap_or_else(|| "import.bin".to_owned());
     if let Ok(bytes_val) = Reflect::get(arg0, &JsValue::from_str("bytes"))
         && !bytes_val.is_undefined()
         && !bytes_val.is_null()
@@ -677,12 +1004,88 @@ fn bind_theme_arg(host: &Object, name: &str, inner: &Rc<RefCell<BridgeInner>>) {
     let cb = Closure::<dyn FnMut(JsValue) -> Promise>::new(move |val: JsValue| {
         let params = if let Some(dark) = val.as_bool() {
             json!({ "dark": dark, "mode": if dark { "dark" } else { "light" } })
+        } else if let Some(mode) = val.as_string() {
+            json!({ "mode": mode })
         } else {
-            json!({ "mode": js_to_json(&val) })
+            // `{mode?, dark?, preset?, embedded?}`
+            js_to_json(&val)
         };
         enqueue_promise(&state, "ui.theme".to_owned(), params)
     });
     let _ = Reflect::set(host, &JsValue::from_str(name), cb.as_ref());
+    cb.forget();
+}
+
+/// `host.setView("mix", {mixSeparate})` or `host.setView({mode, mixSeparate})`.
+fn bind_view(host: &Object, inner: &Rc<RefCell<BridgeInner>>) {
+    let state = inner.clone();
+    let cb = Closure::<dyn FnMut(JsValue, JsValue) -> Promise>::new(move |mode: JsValue, opts: JsValue| {
+        let params = match mode.as_string() {
+            Some(m) => {
+                let mut map = match js_to_json(&opts) {
+                    Value::Object(m) => m,
+                    _ => serde_json::Map::new(),
+                };
+                map.insert("mode".to_owned(), Value::String(m));
+                Value::Object(map)
+            }
+            None => js_to_json(&mode),
+        };
+        enqueue_promise(&state, "view.set".to_owned(), params)
+    });
+    let _ = Reflect::set(host, &JsValue::from_str("setView"), cb.as_ref());
+    cb.forget();
+}
+
+/// `host.<name>(true|false)` or `host.<name>({field: …})`.
+fn bind_flag(host: &Object, name: &str, method: &'static str, field: &'static str, inner: &Rc<RefCell<BridgeInner>>) {
+    let state = inner.clone();
+    let cb = Closure::<dyn FnMut(JsValue) -> Promise>::new(move |val: JsValue| {
+        let params = match val.as_bool() {
+            Some(b) => json!({ field: b }),
+            None => js_to_json(&val),
+        };
+        enqueue_promise(&state, method.to_owned(), params)
+    });
+    let _ = Reflect::set(host, &JsValue::from_str(name), cb.as_ref());
+    cb.forget();
+}
+
+/// `host.<name>(object)`, or a JSON string / number placed under `field`.
+fn bind_object_method(host: &Object, name: &str, method: &'static str, field: &'static str, inner: &Rc<RefCell<BridgeInner>>) {
+    let state = inner.clone();
+    let cb = Closure::<dyn FnMut(JsValue) -> Promise>::new(move |val: JsValue| {
+        let params = if let Some(text) = val.as_string() {
+            json!({ field: text })
+        } else if let Some(n) = val.as_f64() {
+            json!({ field: n })
+        } else {
+            js_to_json(&val)
+        };
+        enqueue_promise(&state, method.to_owned(), params)
+    });
+    let _ = Reflect::set(host, &JsValue::from_str(name), cb.as_ref());
+    cb.forget();
+}
+
+/// `host.importSourceBytes(sourceKey, bytes, name?)`.
+fn bind_import_source(host: &Object, inner: &Rc<RefCell<BridgeInner>>) {
+    let state = inner.clone();
+    let cb = Closure::<dyn FnMut(JsValue, JsValue, JsValue) -> Promise>::new(move |key: JsValue, data: JsValue, name: JsValue| {
+        let params = match key.as_string() {
+            Some(k) => {
+                let display = name.as_string().unwrap_or_else(|| k.clone());
+                let mut p = bytes_to_import_params(display, &data);
+                if let Value::Object(map) = &mut p {
+                    map.insert("sourceKey".to_owned(), Value::String(k));
+                }
+                p
+            }
+            None => parse_io_import_args(&key, &data),
+        };
+        enqueue_promise(&state, "audio.import_source_bytes".to_owned(), params)
+    });
+    let _ = Reflect::set(host, &JsValue::from_str("importSourceBytes"), cb.as_ref());
     cb.forget();
 }
 
@@ -795,10 +1198,7 @@ fn js_to_json(val: &JsValue) -> Value {
     let Ok(str_val) = JSON::stringify(val) else {
         return json!({});
     };
-    str_val
-        .as_string()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_else(|| json!({}))
+    str_val.as_string().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(|| json!({}))
 }
 
 fn json_to_js(val: &Value) -> JsValue {
@@ -810,10 +1210,8 @@ fn json_to_js(val: &Value) -> JsValue {
 
 fn resolve_value(resolve: &Function, val: &Value) {
     let js_val = json_to_js(val);
-    if let (Some(b64), Some(_)) = (
-        val.get("bytes_base64").and_then(Value::as_str),
-        val.get("format").and_then(Value::as_str),
-    ) && let Ok(decoded) = STANDARD.decode(b64)
+    if let (Some(b64), Some(_)) = (val.get("bytes_base64").and_then(Value::as_str), val.get("format").and_then(Value::as_str))
+        && let Ok(decoded) = STANDARD.decode(b64)
     {
         let arr = Uint8Array::from(decoded.as_slice());
         let _ = Reflect::set(&js_val, &JsValue::from_str("bytes"), &arr);
@@ -838,10 +1236,7 @@ fn resolve_control_reply(resolve: &Function, reject: &Function, reply: &Value) {
         let payload = reply.get("result").cloned().unwrap_or(Value::Null);
         resolve_value(resolve, &payload);
     } else {
-        let msg = reply
-            .get("error")
-            .and_then(Value::as_str)
-            .unwrap_or("control request failed");
+        let msg = reply.get("error").and_then(Value::as_str).unwrap_or("control request failed");
         reject_str(reject, msg);
     }
 }
@@ -861,6 +1256,26 @@ pub fn emit_event(suffix: &str, detail: &Value) {
     }
 }
 
+/// Dispatches `name` (no engine prefix) on the window, for listeners that use Song Studio's names.
+///
+/// It is dispatched on the studio's `<canvas>` and bubbles, so listeners on the canvas, the
+/// document and the window each hear it once; without the canvas it goes to the window.
+fn emit_raw_event(name: &str, detail: &Value) {
+    let Some(window) = web_sys::window() else { return };
+    let init = CustomEventInit::new();
+    init.set_detail(&json_to_js(detail));
+    init.set_bubbles(true);
+    let Ok(event) = CustomEvent::new_with_event_init_dict(name, &init) else { return };
+    match window.document().and_then(|d| d.get_element_by_id(CANVAS_ID)) {
+        Some(canvas) => {
+            let _ = canvas.dispatch_event(&event);
+        }
+        None => {
+            let _ = window.dispatch_event(&event);
+        }
+    }
+}
+
 fn trigger_browser_download(name: &str, bytes: &[u8]) -> Result<(), String> {
     let js = |e: JsValue| format!("Download failed: {e:?}");
     let window = web_sys::window().ok_or("no window")?;
@@ -875,17 +1290,11 @@ fn trigger_browser_download(name: &str, bytes: &[u8]) -> Result<(), String> {
         Some("txt") => "text/plain",
         Some("json" | "scraft") => "application/json",
         Some("musicxml") => "application/vnd.recordare.musicxml+xml",
-        ext => ext
-            .and_then(craft_audio::encode_format_for)
-            .map_or("application/octet-stream", craft_audio::EncodeFormat::mime_type),
+        ext => ext.and_then(craft_audio::encode_format_for).map_or("application/octet-stream", craft_audio::EncodeFormat::mime_type),
     });
     let blob = Blob::new_with_u8_array_sequence_and_options(&parts, &opts).map_err(js)?;
     let url = Url::create_object_url_with_blob(&blob).map_err(js)?;
-    let a: HtmlAnchorElement = document
-        .create_element("a")
-        .map_err(js)?
-        .dyn_into()
-        .map_err(|_| "not an anchor".to_owned())?;
+    let a: HtmlAnchorElement = document.create_element("a").map_err(js)?.dyn_into().map_err(|_| "not an anchor".to_owned())?;
     a.set_href(&url);
     a.set_download(name);
     a.style().set_property("display", "none").map_err(js)?;
@@ -895,8 +1304,6 @@ fn trigger_browser_download(name: &str, bytes: &[u8]) -> Result<(), String> {
     let revoke = Closure::once_into_js(move || {
         let _ = Url::revoke_object_url(&url);
     });
-    window
-        .set_timeout_with_callback_and_timeout_and_arguments_0(revoke.unchecked_ref(), 10_000)
-        .map_err(js)?;
+    window.set_timeout_with_callback_and_timeout_and_arguments_0(revoke.unchecked_ref(), 10_000).map_err(js)?;
     Ok(())
 }

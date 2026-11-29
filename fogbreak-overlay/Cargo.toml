@@ -13,20 +13,23 @@ workspace = true
 name = "fogbreak-sound-ui"
 path = "src/main.rs"
 
-[target.'cfg(target_arch = "wasm32")'.dependencies]
+[dependencies]
 base64 = "0.23"
 craft-audio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+soundcraft-engine = { workspace = true }
+soundcraft-model = { workspace = true }
+soundcraft-time = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
 eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit"] }
 egui = { workspace = true, features = ["default_fonts", "monochrome_emoji_fonts"] }
 js-sys = "0.3"
 log = { workspace = true }
 rfd = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
-soundcraft-engine = { workspace = true }
-soundcraft-model = { workspace = true }
+soundcraft-mix = { workspace = true }
 soundcraft-playback = { workspace = true }
-soundcraft-time = { workspace = true }
 soundcraft-ui-egui = { workspace = true }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"

@@ -24,6 +24,14 @@ pub(crate) use plugins::{editor_changes, editor_states_due, failed_plugin_status
 impl SoundApp {
     /// Whether fonts installed from the system are used besides the bundled ones (on by default).
     /// Takes effect only before the first frame installs the fonts.
+    /// Use `fonts` instead of the bundled and system faces. Takes effect at the first frame, or at
+    /// the next one when fonts are already installed.
+    pub fn set_custom_fonts(&mut self, fonts: egui::FontDefinitions) {
+        self.custom_fonts = Some(fonts);
+        self.fonts_installed = false;
+        self.fonts_ready = false;
+    }
+
     pub fn set_system_fonts(&mut self, on: bool) {
         self.system_fonts = on;
     }
@@ -109,6 +117,7 @@ impl SoundApp {
             last_rev: 0,
             fonts_ready: false,
             fonts_installed: false,
+            custom_fonts: None,
             system_fonts: true,
             theme_applied: None,
             docking_context: None,
@@ -160,15 +169,19 @@ impl SoundApp {
             if self.fonts_installed {
                 self.fonts_ready = true;
             } else {
-                fonts::install(ctx, self.system_fonts);
+                match self.custom_fonts.take() {
+                    Some(defs) => fonts::install_definitions(ctx, defs),
+                    None => fonts::install(ctx, self.system_fonts),
+                }
                 self.fonts_installed = true;
                 ctx.request_repaint();
             }
         }
         let light = theme::wants_light(ctx, self.ui.theme);
-        if self.theme_applied != Some(light) || theme::is_light() != light {
+        let preset = theme::current_preset();
+        if self.theme_applied != Some((light, preset)) || theme::is_light() != light {
             theme::apply(ctx, light);
-            self.theme_applied = Some(light);
+            self.theme_applied = Some((light, preset));
         }
         // A logic-only tick while hidden gets no fresh events: `ctx.input` still says what the last
         // completed pass saw. Do not let that stale pointer/keyboard state keep writing automation
@@ -337,7 +350,7 @@ impl SoundApp {
         let received_synthetic = self.pass_received_synthetic(&ctx);
         shortcuts::handle(self, &ctx);
         self.sample_drop_targets.clear();
-        if !self.native_menu_bar {
+        if !self.native_menu_bar && !self.ui.embedded_chrome {
             menus::menu_bar(self, ui);
         }
         // With the Mix window in its own native window, the main window keeps Edit.

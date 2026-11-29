@@ -1,68 +1,49 @@
 #![cfg(target_arch = "wasm32")]
+//! Fogbreak's look on top of the studio's own theme system: the overlay picks a
+//! [`ThemePreset`] (Song Studio by default) and lets `soundcraft_ui_egui::theme` paint every panel
+//! from its tokens, so nothing here fights the studio's fills. What is left for the overlay is the
+//! page around the canvas and the few egui visuals the tokens do not cover.
 
-use egui::{Color32, Context, Stroke};
+use egui::{Context, Stroke};
+use soundcraft_ui_egui::theme::{self, ThemePreset, Tokens};
+use std::cell::Cell;
 
-pub const ACCENT: Color32 = Color32::from_rgb(0x08, 0x7F, 0x9C);
-pub const ACCENT_HOVER: Color32 = Color32::from_rgb(0x0A, 0x95, 0xB8);
+/// The preset the overlay starts with.
+pub const DEFAULT_PRESET: ThemePreset = ThemePreset::SongStudio;
 
-pub const DARK_BG: Color32 = Color32::from_rgb(0x11, 0x18, 0x21);
-pub const DARK_PANEL: Color32 = Color32::from_rgb(0x1A, 0x24, 0x31);
-pub const DARK_ELEVATED: Color32 = Color32::from_rgb(0x22, 0x30, 0x41);
-pub const DARK_BORDER: Color32 = Color32::from_rgb(0x2C, 0x3B, 0x4D);
-pub const DARK_TEXT: Color32 = Color32::from_rgb(0xEA, 0xF1, 0xF7);
+thread_local! {
+    /// The page background last written, so it is set only when it changes.
+    static PAGE_BG: Cell<Option<[u8; 3]>> = const { Cell::new(None) };
+}
 
-pub const LIGHT_BG: Color32 = Color32::from_rgb(0xF7, 0xFA, 0xFC);
-pub const LIGHT_PANEL: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
-pub const LIGHT_ELEVATED: Color32 = Color32::from_rgb(0xEE, 0xF4, 0xF8);
-pub const LIGHT_BORDER: Color32 = Color32::from_rgb(0xCB, 0xD8, 0xE2);
-pub const LIGHT_TEXT: Color32 = Color32::from_rgb(0x11, 0x18, 0x21);
+/// Make `preset` the studio's palette family and apply it now for the given appearance.
+pub fn set_preset(ctx: &Context, preset: ThemePreset, dark: bool) {
+    theme::set_preset(preset);
+    theme::apply(ctx, !dark);
+    apply_palette(ctx, dark);
+}
 
-/// Apply Fogbreak Tidal Strata accents cleanly atop the studio visuals when needed.
+/// Keep the overlay's extras in step with the studio palette: links and selection outlines in the
+/// accent, and the page behind the canvas in the window colour. Cheap when nothing changed.
 pub fn apply_palette(ctx: &Context, dark: bool) {
-    let target_panel = if dark { DARK_PANEL } else { LIGHT_PANEL };
+    let t = if theme::is_light() == !dark { Tokens::current() } else { theme::current_preset().tokens(!dark) };
     let style = ctx.global_style();
-    let already_applied = style.visuals.selection.bg_fill == ACCENT && style.visuals.panel_fill == target_panel;
-    if already_applied {
+    if style.visuals.hyperlink_color != t.accent || style.visuals.selection.stroke.color != t.accent_dark {
+        ctx.all_styles_mut(|style| {
+            style.visuals.hyperlink_color = t.accent;
+            style.visuals.selection.stroke = Stroke::new(1.0, t.accent_dark);
+        });
+    }
+    let bg = [t.window_bg.r(), t.window_bg.g(), t.window_bg.b()];
+    if PAGE_BG.with(Cell::get) == Some(bg) {
         return;
     }
-
-    let (bg, panel, elevated, border, ink) = if dark {
-        (DARK_BG, DARK_PANEL, DARK_ELEVATED, DARK_BORDER, DARK_TEXT)
-    } else {
-        (LIGHT_BG, LIGHT_PANEL, LIGHT_ELEVATED, LIGHT_BORDER, LIGHT_TEXT)
-    };
-
-    ctx.all_styles_mut(|style| {
-        let v = &mut style.visuals;
-        v.dark_mode = dark;
-        v.panel_fill = panel;
-        v.window_fill = panel;
-        v.faint_bg_color = elevated;
-        v.extreme_bg_color = bg;
-        v.selection.bg_fill = ACCENT;
-        v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
-        v.hyperlink_color = ACCENT;
-        v.window_stroke = Stroke::new(1.0, border);
-        v.widgets.noninteractive.bg_fill = panel;
-        v.widgets.noninteractive.weak_bg_fill = panel;
-        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, border);
-        v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, ink);
-        v.widgets.inactive.bg_fill = elevated;
-        v.widgets.inactive.weak_bg_fill = elevated;
-        v.widgets.inactive.bg_stroke = Stroke::new(1.0, border);
-        v.widgets.inactive.fg_stroke = Stroke::new(1.0, ink);
-        v.widgets.hovered.bg_fill = ACCENT_HOVER;
-        v.widgets.hovered.weak_bg_fill = ACCENT_HOVER;
-        v.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
-        v.widgets.active.bg_fill = ACCENT;
-        v.widgets.active.weak_bg_fill = ACCENT;
-    });
-
     if let Some(doc) = web_sys::window().and_then(|w| w.document())
         && let Some(body) = doc.body()
-        && let Ok(el) = wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlElement>(body)
     {
-        let css_bg = if dark { "#111821" } else { "#F7FAFC" };
-        let _ = el.style().set_property("background", css_bg);
+        let css = format!("#{:02X}{:02X}{:02X}", bg[0], bg[1], bg[2]);
+        if body.style().set_property("background", &css).is_ok() {
+            PAGE_BG.with(|c| c.set(Some(bg)));
+        }
     }
 }
