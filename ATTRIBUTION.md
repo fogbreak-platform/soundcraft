@@ -59,3 +59,11 @@ here. The subset uses default_fonts; the parent face uses monochrome_emoji_fonts
 | `assets/app-icon/soundcraft-nightly.icns` | SoundCraft contributors | original, rendered from `icon.svg` with the Nightly badge | MIT OR Apache-2.0 |
 | `assets/app-icon/soundcraft-nightly.ico` | SoundCraft contributors | original, rendered from `icon.svg` with the Nightly badge | MIT OR Apache-2.0 |
 | `docs/images/` | SoundCraft contributors | screenshots of SoundCraft rendered from the synthesised demo session | MIT OR Apache-2.0 |
+| `fogbreak-overlay/assets/fonts/Inter-Regular.ttf` | The Inter Project Authors | https://github.com/rsms/inter | OFL-1.1 (`fogbreak-overlay/assets/fonts/OFL-Inter.txt`) |
+| `fogbreak-overlay/assets/fonts/Inter-Medium.ttf` | The Inter Project Authors | https://github.com/rsms/inter | OFL-1.1 (`fogbreak-overlay/assets/fonts/OFL-Inter.txt`) |
+| `fogbreak-overlay/assets/fonts/Inter-SemiBold.ttf` | The Inter Project Authors | https://github.com/rsms/inter | OFL-1.1 (`fogbreak-overlay/assets/fonts/OFL-Inter.txt`) |
+| `fogbreak-overlay/assets/fonts/JetBrainsMono-Regular.ttf` | JetBrains s.r.o. | https://www.jetbrains.com/lp/mono/ | OFL-1.1 (`fogbreak-overlay/assets/fonts/OFL-JetBrainsMono.txt`) |
+| `fogbreak-overlay/assets/fonts/NotoSansSymbols2-Regular.ttf` | Google Noto Fonts | https://github.com/notofonts/noto-fonts | OFL-1.1 (`fogbreak-overlay/assets/fonts/OFL-NotoSansSymbols2.txt`) |
+| `fogbreak-overlay/assets/fonts/OFL-Inter.txt` | The Inter Project Authors | https://github.com/rsms/inter | OFL-1.1 |
+| `fogbreak-overlay/assets/fonts/OFL-JetBrainsMono.txt` | JetBrains s.r.o. | https://www.jetbrains.com/lp/mono/ | OFL-1.1 |
+| `fogbreak-overlay/assets/fonts/OFL-NotoSansSymbols2.txt` | Google Noto Fonts | https://github.com/notofonts/noto-fonts | OFL-1.1 |
