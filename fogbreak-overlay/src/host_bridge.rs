@@ -59,8 +59,6 @@ struct BridgeInner {
     last_rev: u64,
     /// Audio Song Studio registered once by `sourceKey`, for clips in later project loads.
     sources: SourceCache,
-    /// The audio output while another Fogbreak mode owns playback (`audio.set_host_mute`).
-    parked_player: Option<soundcraft_playback::Player>,
     /// Injected `48 kHz` `@fogbreak/audio-host` singleton worklet state.
     audio_host: AudioHostState,
     /// Optional JS handle passed from `@fogbreak/audio-host` (`opts.audioHost` or `audio.attach_host`).
@@ -87,7 +85,6 @@ impl Default for BridgeInner {
             last_dirty: None,
             last_rev: 0,
             sources: SourceCache::default(),
-            parked_player: None,
             audio_host: AudioHostState::default(),
             audio_host_js: None,
             active_slice: PanelSlice::Full,
@@ -482,19 +479,10 @@ impl HostBridge {
         serde_json::to_value(&receipt).map_err(|e| e.to_string())
     }
 
-    /// Releases the audio output (`muted: true`) on the injected `@fogbreak/audio-host` handle (and any parked player).
-    fn set_host_mute(&self, app: &mut SoundApp, params: &Value) -> Result<Value, String> {
+    /// Releases the audio output (`muted: true`) on the injected `@fogbreak/audio-host` handle.
+    fn set_host_mute(&self, _app: &mut SoundApp, params: &Value) -> Result<Value, String> {
         let muted = params.get("muted").and_then(Value::as_bool).ok_or("missing `muted`")?;
         let mut st = self.inner.borrow_mut();
-        if muted {
-            if let Some(player) = app.player.take() {
-                player.stop();
-                st.parked_player = Some(player);
-            }
-        } else if let Some(player) = st.parked_player.take() {
-            player.update_session(app.engine.session_arc());
-            app.player = Some(player);
-        }
         if let Some(js_host) = &st.audio_host_js
             && let Ok(func_val) = Reflect::get(js_host, &JsValue::from_str("setBusMuted"))
             && let Ok(func) = func_val.dyn_into::<Function>()

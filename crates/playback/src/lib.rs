@@ -53,15 +53,19 @@ const OLD_SESSIONS: usize = 16;
 pub use soundcraft_mix::{mark_audio_thread, on_audio_thread};
 
 mod callback;
+#[cfg(not(target_arch = "wasm32"))]
 mod stream;
 
-use callback::{AudioState, Fault, Side, take_meter_snapshot};
+#[cfg(not(target_arch = "wasm32"))]
+use callback::AudioState;
+use callback::{Fault, Side, take_meter_snapshot};
 #[cfg(test)]
 use callback::{STALL, copy_meter_snapshot};
 #[cfg(not(target_arch = "wasm32"))]
 use callback::{guarded_block, stalled};
 #[cfg(test)]
 use stream::pick_output_config;
+#[cfg(not(target_arch = "wasm32"))]
 use stream::{Opened, build_output, first_started, open_device, start_stream};
 
 /// Meter values for the UI: the highest peak (and gain reduction) of every block rendered since
@@ -170,8 +174,6 @@ pub struct Player {
     side: Mutex<Side>,
     #[cfg(not(target_arch = "wasm32"))]
     _stream: Option<cpal::Stream>,
-    #[cfg(target_arch = "wasm32")]
-    _stream: Option<cpal::Stream>,
     pub device_name: String,
     pub device_rate: u32,
     /// Output channels the device was opened with (0 for the silent clock).
@@ -218,6 +220,7 @@ impl Player {
     /// Open the output device for `session`, trying the requested buffer size before the device default, then build
     /// the shared player state. If no configuration starts or the device cannot open, fall back to a silent clock at
     /// the session rate.
+    #[cfg(not(target_arch = "wasm32"))]
     fn open(session: Arc<Session>, cfg: &AudioConfig) -> Player {
         let shared = Arc::new(Shared {
             position: AtomicI64::new(0),
@@ -273,7 +276,6 @@ impl Player {
                         Player {
                             shared,
                             fault,
-                            #[cfg(not(target_arch = "wasm32"))]
                             watch: Mutex::new(None),
                             tx,
                             side: new_side(grx),
@@ -302,6 +304,23 @@ impl Player {
         }
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn open(session: Arc<Session>, _cfg: &AudioConfig) -> Player {
+        let shared = Arc::new(Shared {
+            position: AtomicI64::new(0),
+            playing: AtomicBool::new(false),
+            speed: AtomicU32::new(1000),
+            meters: Mutex::new(MeterSnapshot::default()),
+        });
+        let side_rate = session.sample_rate.as_f64() as f32;
+        let (tx, rx) = channel();
+        let (gtx, grx) = channel();
+        let mut side = Side::new(side_rate, grx);
+        side.gone_tracks(&session);
+        Player::silent_clock_with(shared, tx, rx, session, Mutex::new(side), gtx)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn silent_clock(
         shared: Arc<Shared>,
         tx: Sender<Cmd>,
@@ -377,8 +396,7 @@ impl Player {
             fault: Arc::default(),
             tx,
             side,
-            _stream: None,
-            device_name: "No audio device".into(),
+            device_name: "Audio Booth (@fogbreak/audio-host)".into(),
             device_rate: session.sample_rate.hz(),
             device_channels: 0,
             device_buffer: None,

@@ -140,7 +140,7 @@ pub struct Recorder {
     shared: Arc<Shared>,
     /// Live input for monitoring (always fed while the input stream runs).
     pub monitor: Arc<InputRing>,
-    #[cfg(not(target_os = "freebsd"))]
+    #[cfg(all(not(target_os = "freebsd"), not(target_arch = "wasm32")))]
     _stream: Option<cpal::Stream>,
     pub device_name: String,
     pub sample_rate: u32,
@@ -153,7 +153,7 @@ pub struct Recorder {
 
 /// The input stream: device samples are converted to f32 in a scratch buffer allocated here (so
 /// the callback never allocates), then feed the monitor ring and, while armed, the capture.
-#[cfg(not(target_os = "freebsd"))]
+#[cfg(all(not(target_os = "freebsd"), not(target_arch = "wasm32")))]
 fn build_input<T>(
     device: &cpal::Device,
     config: cpal::StreamConfig,
@@ -208,6 +208,7 @@ where
 /// The input configuration at `rate` when the device offers one: the best sample format first,
 /// then the most channels (so a stereo interface is preferred over a mono one). `None` lets the
 /// caller use the device's default input configuration (the mix resamples when the rates differ).
+#[cfg(all(not(target_os = "freebsd"), not(target_arch = "wasm32")))]
 fn pick_input_config(configs: &[cpal::SupportedStreamConfigRange], rate: u32) -> Option<cpal::SupportedStreamConfig> {
     configs
         .iter()
@@ -231,7 +232,7 @@ impl Recorder {
     /// Open the input device `audio` chooses (else the default) at its chosen rate and buffer
     /// size when the device offers them, else at the device's defaults. Integer devices (ASIO
     /// drivers usually are) are converted to f32.
-    #[cfg(not(target_os = "freebsd"))]
+    #[cfg(all(not(target_os = "freebsd"), not(target_arch = "wasm32")))]
     pub fn open_with(audio: &crate::AudioConfig) -> Result<Recorder, String> {
         use cpal::traits::{DeviceTrait, StreamTrait};
         let host = crate::devices::host(audio);
@@ -285,7 +286,7 @@ impl Recorder {
         Ok(Recorder { monitor, shared, _stream: Some(stream), device_name: name, sample_rate: config.sample_rate, channels, writer: None, seen })
     }
 
-    #[cfg(target_os = "freebsd")]
+    #[cfg(any(target_os = "freebsd", target_arch = "wasm32"))]
     pub fn open_with(_audio: &crate::AudioConfig) -> Result<Recorder, String> {
         Err("recording is not supported on this platform yet".into())
     }

@@ -3,6 +3,7 @@
 //! in sessions). Anything that cannot be honoured falls back to the system default: a device that
 //! is unplugged, a rate or buffer size the device does not offer.
 
+#[cfg(not(target_arch = "wasm32"))]
 use cpal::traits::{DeviceTrait, HostTrait};
 
 /// Rates offered when a device supports them (any rate inside a supported range is possible, but
@@ -13,9 +14,11 @@ pub const STANDARD_BUFFERS: [u32; 9] = [32, 64, 128, 256, 512, 1024, 2048, 4096,
 
 /// Sample formats the streams convert to and from, best first (ASIO drivers usually run in
 /// 32-bit integers, WASAPI and Core Audio in float).
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const FORMATS: [cpal::SampleFormat; 3] = [cpal::SampleFormat::F32, cpal::SampleFormat::I32, cpal::SampleFormat::I16];
 
 /// Preference of a sample format (lower is better); `None` when it is not supported.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn format_rank(f: cpal::SampleFormat) -> Option<usize> {
     FORMATS.iter().position(|x| *x == f)
 }
@@ -67,12 +70,14 @@ pub struct AudioSystem {
 /// The device's user-facing name. cpal 0.18 removed `DeviceTrait::name()` in favour of the
 /// structured `description()`; `Display` for a device also formats that name but reports a
 /// formatting error (which `to_string` would turn into a panic), so keep the fallible call here.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn device_name(d: &cpal::Device) -> Option<String> {
     d.description().ok().map(|description| description.name().to_owned())
 }
 
 /// Describe one cpal device as [`DeviceInfo`], or return `None` when its name or supported configurations cannot be
 /// read. Only formats the playback path can convert are considered.
+#[cfg(not(target_arch = "wasm32"))]
 fn describe(d: &cpal::Device, default_name: Option<&str>, output: bool) -> Option<DeviceInfo> {
     let name = device_name(d)?;
     let ranges: Vec<cpal::SupportedStreamConfigRange> = if output {
@@ -94,6 +99,7 @@ fn describe(d: &cpal::Device, default_name: Option<&str>, output: bool) -> Optio
 
 /// Every audio system on this machine with its devices. Enumerating can take a moment (some
 /// systems probe each device): call it when the settings window opens, not every frame.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn audio_systems() -> Vec<AudioSystem> {
     let default_id = cpal::default_host().id();
     cpal::available_hosts()
@@ -109,6 +115,12 @@ pub fn audio_systems() -> Vec<AudioSystem> {
         .collect()
 }
 
+/// On wasm32, audio I/O uses the injected `48 kHz` `@fogbreak/audio-host` singleton worklet handle.
+#[cfg(target_arch = "wasm32")]
+pub fn audio_systems() -> Vec<AudioSystem> {
+    Vec::new()
+}
+
 /// True when a cpal error means the stream is dead and only a rebuild can restore audio. cpal 0.18
 /// reports every operation through one [`cpal::Error`]: `DeviceNotAvailable` means the device went
 /// away, and `StreamInvalidated` explicitly requires the stream to be rebuilt. SoundCraft has no
@@ -117,6 +129,7 @@ pub fn audio_systems() -> Vec<AudioSystem> {
 /// (`DeviceChanged`) keeps playing, and an xrun is transient, so neither is a lost stream.
 /// `HostUnavailable`, `DeviceBusy` and `BackendError` stay log-only until their retry/rebuild
 /// policies exist.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn stream_lost(e: &cpal::Error) -> bool {
     // ErrorKind is non-exhaustive; an equality test avoids a wildcard match arm.
     let kind = e.kind();
@@ -131,6 +144,7 @@ pub(crate) fn stream_lost(e: &cpal::Error) -> bool {
 /// channel count is used instead. Both callbacks fold or copy channels, so a wider or narrower
 /// device stream is better than falling back to the silent clock. Callers pass a requested count
 /// of at least 2 for output; input may ask for mono.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn supported_format_config(
     configs: &[cpal::SupportedStreamConfigRange],
     sample_rate: u32,
@@ -149,6 +163,7 @@ pub(crate) fn supported_format_config(
 }
 
 /// The chosen audio system, else the default one.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn host(cfg: &AudioConfig) -> cpal::Host {
     cfg.system
         .as_deref()
@@ -163,6 +178,7 @@ pub(crate) fn host(cfg: &AudioConfig) -> cpal::Host {
 }
 
 /// The named output (or input) device of `host`, else its default device.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn device(host: &cpal::Host, name: Option<&str>, output: bool) -> Option<cpal::Device> {
     if let Some(want) = name {
         let found = if output { host.output_devices().ok() } else { host.input_devices().ok() }
@@ -176,6 +192,7 @@ pub(crate) fn device(host: &cpal::Host, name: Option<&str>, output: bool) -> Opt
 }
 
 /// The buffer to request: the chosen size when the device's range allows it, else the default.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn buffer_size(want: Option<u32>, supported: &cpal::SupportedBufferSize) -> cpal::BufferSize {
     match (want, supported) {
         (Some(n), cpal::SupportedBufferSize::Range { min, max }) if (*min..=*max).contains(&n) => cpal::BufferSize::Fixed(n),
