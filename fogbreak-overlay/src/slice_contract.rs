@@ -613,7 +613,8 @@ impl SliceApp for SoundSliceContract<'_> {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::{
-        AudioHostState, BOOTH_TITLE, ENGINE_ID, SUPPORTED_SLICES, build_readback_receipt, enforce_wgpu_existing,
+        AudioHostState, BOOTH_TITLE, ENGINE_ID, SUPPORTED_SLICES, SoundSliceContract, build_readback_receipt,
+        enforce_wgpu_existing,
     };
     use fogbreak_craft_mount::{
         AUDIO_HOST_SAMPLE_RATE_HZ, HitTestBox, MountOptions, MountRegistry, PanelSlice, REQUIRES_COOP_COEP, SliceApp,

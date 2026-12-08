@@ -146,9 +146,21 @@ fn get_or_init_shared(empty_session: bool, dark: bool, preset: ThemePreset) -> R
     })
 }
 
+#[derive(Clone, Debug)]
+struct WebDisplay;
+
+impl eframe::egui_wgpu::wgpu::rwh::HasDisplayHandle for WebDisplay {
+    fn display_handle(
+        &self,
+    ) -> Result<eframe::egui_wgpu::wgpu::rwh::DisplayHandle<'_>, eframe::egui_wgpu::wgpu::rwh::HandleError> {
+        Ok(eframe::egui_wgpu::wgpu::rwh::DisplayHandle::web())
+    }
+}
+
 /// Reuses or acquires a single shared/brokered GPU adapter/device/queue and ALWAYS returns
 /// `eframe::egui_wgpu::WgpuSetup::Existing` (never creating duplicate contexts).
 pub async fn wgpu_setup_existing(
+    canvas: &HtmlCanvasElement,
     wgpu_handle_key: Option<&str>,
     prefer_webgl: bool,
 ) -> Result<eframe::egui_wgpu::WgpuSetup, String> {
@@ -162,15 +174,29 @@ pub async fn wgpu_setup_existing(
         }));
     }
 
-    let mut desc = eframe::wgpu::InstanceDescriptor::new_without_display_handle();
-    desc.backends = if prefer_webgl {
+    let backends = if prefer_webgl {
         eframe::wgpu::Backends::GL
     } else {
-        eframe::wgpu::Backends::BROWSER_WEBGPU | eframe::wgpu::Backends::GL
+        eframe::wgpu::Backends::PRIMARY | eframe::wgpu::Backends::GL
     };
-    let instance = eframe::wgpu::Instance::new(desc);
+    let desc = eframe::wgpu::InstanceDescriptor {
+        backends,
+        flags: eframe::wgpu::InstanceFlags::from_build_config().with_env(),
+        backend_options: eframe::wgpu::BackendOptions::from_env_or_default(),
+        memory_budget_thresholds: eframe::wgpu::MemoryBudgetThresholds::default(),
+        display: Some(Box::new(WebDisplay)),
+    };
+    let instance = eframe::wgpu::util::new_instance_with_webgpu_detection(desc).await;
+    let surface = instance
+        .create_surface(eframe::wgpu::SurfaceTarget::Canvas(canvas.clone()))
+        .map_err(|e| format!("failed to create wgpu surface for WgpuSetup::Existing: {e}"))?;
     let adapter = instance
-        .request_adapter(&eframe::wgpu::RequestAdapterOptions::default())
+        .request_adapter(&eframe::wgpu::RequestAdapterOptions {
+            power_preference: eframe::wgpu::PowerPreference::HighPerformance,
+            compatible_surface: Some(&surface),
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        })
         .await
         .map_err(|e| format!("failed to acquire shared GPU adapter for WgpuSetup::Existing: {e}"))?;
     let limits = if adapter.get_info().backend == eframe::wgpu::Backend::Gl {
@@ -450,7 +476,7 @@ async fn start_runner_on_canvas(
     wgpu_key: Option<String>,
     prefer_webgl: bool,
 ) -> Result<(), JsValue> {
-    let setup = wgpu_setup_existing(wgpu_key.as_deref(), prefer_webgl)
+    let setup = wgpu_setup_existing(&canvas, wgpu_key.as_deref(), prefer_webgl)
         .await
         .map_err(|e| JsValue::from_str(&e))?;
     let mut options = eframe::WebOptions::default();

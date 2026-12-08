@@ -287,11 +287,8 @@ fn find_synth_track(app: &SoundApp) -> Option<(TrackId, String, soundcraft_model
 }
 
 fn render_synth_faceplate(app: &mut SoundApp, ui: &mut Ui, pal: &ThemePalette, embedded: bool) {
-    if !embedded {
-        draw_slice_header(ui, pal, BOOTH_TITLE, "Synth Faceplate");
-    } else {
-        draw_slice_header(ui, pal, BOOTH_TITLE, "Synth Faceplate");
-    }
+    let subtitle = if embedded { "Synth Faceplate" } else { "Synth Faceplate · 48 kHz" };
+    draw_slice_header(ui, pal, BOOTH_TITLE, subtitle);
 
     let Some((tid, track_name, ins)) = find_synth_track(app) else {
         ui.add_space(12.0);
