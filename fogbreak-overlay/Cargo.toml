@@ -16,8 +16,11 @@ path = "src/main.rs"
 [dependencies]
 base64 = "0.23"
 craft-audio = { workspace = true }
+fogbreak-craft-mount = { path = "../../craft-mount" }
+fogbreak-craft-theme = { path = "../../craft-theme" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+soundcraft-dsp = { workspace = true }
 soundcraft-engine = { workspace = true }
 soundcraft-model = { workspace = true }
 soundcraft-time = { workspace = true }

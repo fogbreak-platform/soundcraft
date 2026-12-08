@@ -121,7 +121,7 @@ fn status_bar(app: &mut SoundApp, ui: &mut Ui) {
     );
 }
 
-pub(crate) fn main_area(app: &mut SoundApp, ui: &mut Ui) {
+pub fn main_area(app: &mut SoundApp, ui: &mut Ui) {
     let session = app.engine.session();
     let mut ruler_height_total = session.edit.rulers.iter().map(|ruler| ruler_height(ruler)).sum::<f32>();
     if session.edit.flag("view.ruler.tempo_editor") && session.edit.rulers.iter().any(|ruler| ruler == "tempo") {

@@ -1,9 +1,13 @@
 #![cfg(target_arch = "wasm32")]
 
 use crate::project_bridge::{self, SourceCache};
+use crate::slice_contract::{
+    AudioHostState, SUPPORTED_SLICES, build_readback_receipt, hit_test_session, parse_hit_test_box,
+};
 use crate::theme;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use fogbreak_craft_mount::{AUDIO_HOST_SAMPLE_RATE_HZ, PanelSlice, REQUIRES_COOP_COEP, ViewportInputMap, WgpuSetupMode};
 use js_sys::{Array, Function, JSON, Object, Promise, Reflect, Uint8Array};
 use serde_json::{Value, json};
 use soundcraft_engine::io::{BUNDLE_EXTENSION, Bounce, export_midi, import_audio_bytes, import_midi_bytes, session_bundle, write_file};
@@ -45,7 +49,6 @@ struct PendingNative {
     reject: Function,
 }
 
-#[derive(Default)]
 struct BridgeInner {
     ctx: Option<egui::Context>,
     queue: Vec<PendingCall>,
@@ -58,10 +61,42 @@ struct BridgeInner {
     sources: SourceCache,
     /// The audio output while another Fogbreak mode owns playback (`audio.set_host_mute`).
     parked_player: Option<soundcraft_playback::Player>,
+    /// Injected `48 kHz` `@fogbreak/audio-host` singleton worklet state.
+    audio_host: AudioHostState,
+    /// Optional JS handle passed from `@fogbreak/audio-host` (`opts.audioHost` or `audio.attach_host`).
+    audio_host_js: Option<JsValue>,
+    /// Active panel slice & viewport input map for `selection.hitTest` fallback.
+    active_slice: PanelSlice,
+    active_input_map: Option<ViewportInputMap>,
+    /// Enforced `WgpuSetup::Existing` mode.
+    wgpu_mode: WgpuSetupMode,
     /// The revision `session-changed` last reported, or a project load set without reporting.
     reported_rev: Option<u64>,
     /// A revision not yet reported, and when (egui time, seconds) it was first seen.
     change_pending: Option<(u64, f64)>,
+}
+
+impl Default for BridgeInner {
+    fn default() -> Self {
+        Self {
+            ctx: None,
+            queue: Vec::new(),
+            native: Vec::new(),
+            control_tx: None,
+            ready_sent: false,
+            last_dirty: None,
+            last_rev: 0,
+            sources: SourceCache::default(),
+            parked_player: None,
+            audio_host: AudioHostState::default(),
+            audio_host_js: None,
+            active_slice: PanelSlice::Full,
+            active_input_map: None,
+            wgpu_mode: WgpuSetupMode::Existing,
+            reported_rev: None,
+            change_pending: None,
+        }
+    }
 }
 
 /// How long the session must stay unchanged before `session-changed` is sent, so a drag sends
@@ -98,6 +133,134 @@ impl HostBridge {
         let inner = Rc::new(RefCell::new(BridgeInner { ctx: Some(ctx.clone()), control_tx: Some(control_tx), ..BridgeInner::default() }));
         attach_window_api(&inner);
         Self { inner }
+    }
+
+    pub fn new_shared(control_tx: Sender<ControlRequest>) -> Self {
+        let inner = Rc::new(RefCell::new(BridgeInner { control_tx: Some(control_tx), ..BridgeInner::default() }));
+        attach_window_api(&inner);
+        Self { inner }
+    }
+
+    pub fn set_context(&self, ctx: &egui::Context) {
+        self.inner.borrow_mut().ctx = Some(ctx.clone());
+    }
+
+    pub fn attach_js_audio_host(&self, handle: JsValue, bus_id: Option<&str>, host_id: Option<&str>) -> Result<Value, String> {
+        let mut params = serde_json::Map::new();
+        if let Ok(sr) = Reflect::get(&handle, &JsValue::from_str("sampleRateHz"))
+            && let Some(n) = sr.as_f64()
+        {
+            params.insert("sampleRateHz".to_owned(), json!(n.round() as u64));
+        }
+        if let Some(bus) = bus_id {
+            params.insert("busId".to_owned(), Value::String(bus.to_owned()));
+        }
+        if let Some(id) = host_id {
+            params.insert("hostId".to_owned(), Value::String(id.to_owned()));
+        }
+        let mut st = self.inner.borrow_mut();
+        let status = st.audio_host.attach_from_json(&Value::Object(params))?;
+        st.audio_host_js = Some(handle);
+        Ok(status)
+    }
+
+    pub fn audio_host_snapshot(&self) -> AudioHostState {
+        self.inner.borrow().audio_host.clone()
+    }
+
+    pub fn set_active_slice(&self, slice: PanelSlice, input_map: Option<ViewportInputMap>) {
+        let mut st = self.inner.borrow_mut();
+        st.active_slice = slice;
+        if input_map.is_some() {
+            st.active_input_map = input_map;
+        }
+    }
+
+    pub fn enqueue_rpc(&self, method: String, params: Value) -> Promise {
+        enqueue_promise(&self.inner, method, params)
+    }
+
+    /// Dispatches synchronous/engine/host-bridge RPCs immediately against a shared `SoundApp`,
+    /// returning `None` only for frame-bound UI automation methods (`ui.click`, `ui.screenshot`, etc.).
+    pub fn try_dispatch_sync(
+        &self,
+        app: &mut SoundApp,
+        ctx_opt: Option<&egui::Context>,
+        method: &str,
+        params: Value,
+        slice: PanelSlice,
+        input_map: Option<&ViewportInputMap>,
+    ) -> Option<Result<Value, String>> {
+        let res = match method {
+            "ping" => Ok(json!({
+                "ok": true,
+                "engine": ENGINE_NAME,
+                "hostKey": HOST_KEY,
+                "version": env!("CARGO_PKG_VERSION"),
+            })),
+            "engine.commands" | "commands.list" | "listCommands" => list_all_commands(app, &params),
+            "commands.describe" | "command.describe" | "describeCommand" => describe_command(&params),
+            "ui.embedded" | "embedded.set" | "ui.set_embedded" => handle_embedded(app, &params),
+            "view.set" | "ui.view" => handle_view(app, &params),
+            "plugin.handoff" | "plugins.set_handoff" => handle_plugin_handoff(app, &params),
+            "session.load_fogbreak_json" | "project.load" | "project.load_fogbreak" => self.load_project(app, &params),
+            "session.export_fogbreak_json" | "project.export" | "project.export_fogbreak" => {
+                Ok(project_bridge::export_payload(&app.engine))
+            }
+            "audio.import_source_bytes" => self.import_source(&params),
+            "audio.remove_source" => self.remove_source(&params),
+            "audio.attach_host" => self.attach_audio_host(&params),
+            "audio.set_host_mute" => self.set_host_mute(app, &params),
+            "transport.sync" => handle_transport_sync(app, &params),
+            "selection.hitTest" => self.handle_hit_test(app, &params, slice, input_map),
+            "beforeStop.readbackReceipt" | "readback.receipt" => self.handle_readback_receipt(app, &params),
+            m if m.starts_with("mix.") => {
+                let id = if m == "mix.insert_add" { "mix.insert" } else { m };
+                app.run(id, params).map_err(|e| e.to_string())
+            }
+            "ui.theme" | "theme.get" | "theme.set" => {
+                if let Some(ctx) = ctx_opt {
+                    handle_theme(app, ctx, method, &params)
+                } else {
+                    Ok(json!({
+                        "mode": app.ui.theme.id(),
+                        "embedded": app.ui.embedded_chrome,
+                    }))
+                }
+            }
+            "io.formats" => Ok(supported_formats()),
+            "io.import" | "doc.open" | "file.open" | "open" => handle_import(app, &params),
+            "io.export" => handle_export(app, &params),
+            "doc.handoff" | "handoff.emit" => {
+                let target = params.get("target").and_then(Value::as_str).unwrap_or("");
+                let payload = params.get("payload").cloned().unwrap_or(Value::Null);
+                emit_event("handoff", &json!({ "target": target, "payload": payload }));
+                Ok(json!({ "emitted": true, "target": target }))
+            }
+            "engine.execute" | "command" | "execute" | "executeCommand" => {
+                let cmd = params
+                    .get("command")
+                    .or_else(|| params.get("id"))
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "missing `command`".to_owned());
+                match cmd {
+                    Ok(c) => {
+                        let arg = params.get("params").cloned().unwrap_or_else(|| json!({}));
+                        app.run(c, arg).map_err(|e| e.to_string())
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            "session.inspect" | "document.inspect" | "doc.inspect" | "inspect" => {
+                app.engine.execute("session.inspect", &params).map_err(|e| e.to_string())
+            }
+            "engine.parity" => app.engine.execute("engine.parity", &params).map_err(|e| e.to_string()),
+            _ => return None,
+        };
+        if let Some(ctx) = ctx_opt {
+            ctx.request_repaint();
+        }
+        Some(res)
     }
 
     /// Process queued JS calls, resolve completed native control replies, and emit host events.
@@ -225,78 +388,14 @@ impl HostBridge {
     }
 
     fn dispatch_call(&self, app: &mut SoundApp, ctx: &egui::Context, call: PendingCall) {
-        match call.method.as_str() {
-            "ping" => resolve_value(
-                &call.resolve,
-                &json!({
-                    "ok": true,
-                    "engine": ENGINE_NAME,
-                    "hostKey": HOST_KEY,
-                    "version": env!("CARGO_PKG_VERSION"),
-                }),
-            ),
-            "engine.commands" | "commands.list" | "listCommands" => {
-                resolve_result(&call.resolve, &call.reject, list_all_commands(app, &call.params));
-            }
-            "commands.describe" | "command.describe" | "describeCommand" => {
-                resolve_result(&call.resolve, &call.reject, describe_command(&call.params));
-            }
-            "ui.embedded" | "embedded.set" | "ui.set_embedded" => {
-                resolve_result(&call.resolve, &call.reject, handle_embedded(app, &call.params));
-            }
-            "view.set" | "ui.view" => {
-                resolve_result(&call.resolve, &call.reject, handle_view(app, &call.params));
-            }
-            "plugin.handoff" | "plugins.set_handoff" => {
-                resolve_result(&call.resolve, &call.reject, handle_plugin_handoff(app, &call.params));
-            }
-            "session.load_fogbreak_json" | "project.load" | "project.load_fogbreak" => {
-                let result = self.load_project(app, &call.params);
-                resolve_result(&call.resolve, &call.reject, result);
-            }
-            "session.export_fogbreak_json" | "project.export" | "project.export_fogbreak" => {
-                resolve_value(&call.resolve, &project_bridge::export_payload(&app.engine));
-            }
-            "audio.import_source_bytes" => {
-                let result = self.import_source(&call.params);
-                resolve_result(&call.resolve, &call.reject, result);
-            }
-            "audio.remove_source" => {
-                let result = self.remove_source(&call.params);
-                resolve_result(&call.resolve, &call.reject, result);
-            }
-            "audio.set_host_mute" => {
-                let result = self.set_host_mute(app, &call.params);
-                resolve_result(&call.resolve, &call.reject, result);
-            }
-            "transport.sync" => {
-                resolve_result(&call.resolve, &call.reject, handle_transport_sync(app, &call.params));
-            }
-            // Edits from Song Studio's plugin window run now, not on the next control-channel
-            // pass, so the DSP hears them this frame.
-            m if m.starts_with("mix.") => {
-                let id = if m == "mix.insert_add" { "mix.insert" } else { m };
-                let result = app.run(id, call.params.clone()).map_err(|e| e.to_string());
-                ctx.request_repaint();
-                resolve_result(&call.resolve, &call.reject, result);
-            }
-            "ui.theme" | "theme.get" | "theme.set" => {
-                resolve_result(&call.resolve, &call.reject, handle_theme(app, ctx, &call.method, &call.params));
-            }
-            "io.formats" => resolve_value(&call.resolve, &supported_formats()),
-            "io.import" | "doc.open" | "file.open" | "open" => {
-                resolve_result(&call.resolve, &call.reject, handle_import(app, &call.params));
-            }
-            "io.export" => {
-                resolve_result(&call.resolve, &call.reject, handle_export(app, &call.params));
-            }
-            "doc.handoff" | "handoff.emit" => {
-                let target = call.params.get("target").and_then(Value::as_str).unwrap_or("");
-                let payload = call.params.get("payload").cloned().unwrap_or(Value::Null);
-                emit_event("handoff", &json!({ "target": target, "payload": payload }));
-                resolve_value(&call.resolve, &json!({ "emitted": true, "target": target }));
-            }
-            _ => self.forward_to_sound_app(ctx, call),
+        let (slice, input_map) = {
+            let st = self.inner.borrow();
+            (st.active_slice, st.active_input_map.clone())
+        };
+        if let Some(result) = self.try_dispatch_sync(app, Some(ctx), &call.method, call.params.clone(), slice, input_map.as_ref()) {
+            resolve_result(&call.resolve, &call.reject, result);
+        } else {
+            self.forward_to_sound_app(ctx, call);
         }
     }
 
@@ -352,7 +451,38 @@ impl HostBridge {
         Ok(json!({ "removed": removed, "sources": st.sources.len(), "empty": st.sources.is_empty() }))
     }
 
-    /// Releases the audio output (`muted: true`) while another mode plays, and takes it back.
+    /// Attaches the injected `48 kHz` `@fogbreak/audio-host` worklet descriptor without creating any standalone audio context.
+    fn attach_audio_host(&self, params: &Value) -> Result<Value, String> {
+        self.inner.borrow_mut().audio_host.attach_from_json(params)
+    }
+
+    fn handle_hit_test(
+        &self,
+        app: &SoundApp,
+        params: &Value,
+        slice: PanelSlice,
+        input_map: Option<&ViewportInputMap>,
+    ) -> Result<Value, String> {
+        let query = parse_hit_test_box(params, input_map, slice);
+        let result = hit_test_session(
+            app.engine.session(),
+            slice,
+            &query,
+            &app.edit_layout.rows,
+            app.edit_layout.timeline,
+        );
+        serde_json::to_value(&result).map_err(|e| e.to_string())
+    }
+
+    fn handle_readback_receipt(&self, app: &SoundApp, params: &Value) -> Result<Value, String> {
+        let verb = params.get("verb").and_then(Value::as_str).unwrap_or("beforeStop");
+        let st = self.inner.borrow();
+        let has_rogue = app.player.as_ref().is_some_and(|p| !p.silent);
+        let receipt = build_readback_receipt(&app.engine, &st.audio_host, has_rogue, st.wgpu_mode, verb);
+        serde_json::to_value(&receipt).map_err(|e| e.to_string())
+    }
+
+    /// Releases the audio output (`muted: true`) on the injected `@fogbreak/audio-host` handle (and any parked player).
     fn set_host_mute(&self, app: &mut SoundApp, params: &Value) -> Result<Value, String> {
         let muted = params.get("muted").and_then(Value::as_bool).ok_or("missing `muted`")?;
         let mut st = self.inner.borrow_mut();
@@ -365,8 +495,14 @@ impl HostBridge {
             player.update_session(app.engine.session_arc());
             app.player = Some(player);
         }
-        let has_output = app.player.is_some() || st.parked_player.is_some();
-        Ok(json!({ "muted": app.player.is_none(), "hasOutput": has_output }))
+        if let Some(js_host) = &st.audio_host_js
+            && let Ok(func_val) = Reflect::get(js_host, &JsValue::from_str("setBusMuted"))
+            && let Ok(func) = func_val.dyn_into::<Function>()
+        {
+            let bus = JsValue::from_str(&st.audio_host.bus_id);
+            let _ = func.call2(js_host, &bus, &JsValue::from_bool(muted));
+        }
+        Ok(st.audio_host.set_muted(muted))
     }
 
     fn forward_to_sound_app(&self, ctx: &egui::Context, call: PendingCall) {
@@ -439,28 +575,7 @@ fn list_all_commands(app: &mut SoundApp, params: &Value) -> Result<Value, String
                 }));
             }
         }
-        for (id, label) in [
-            ("io.formats", "List Supported Import/Export Formats"),
-            ("io.import", "Import Session, Audio, or MIDI Bytes"),
-            ("io.export", "Export Session Bundle, Audio, MIDI, or Score"),
-            ("doc.handoff", "Emit Cross-App Handoff Event"),
-            ("commands.describe", "Describe Command Metadata"),
-            ("theme.set", "Set Theme Mode, Preset and Embedded Frame"),
-            ("theme.get", "Report Theme Mode, Preset and Embedded Frame"),
-            ("view.set", "Switch View (edit, mix, midi, score, video, surround, audio-health)"),
-            ("plugin.handoff", "Hand Plugin Windows to the Host"),
-            ("ui.embedded", "Embedded Frame (Hide Menu and Status Bars)"),
-            ("ui.set_embedded", "Embedded Frame (alias of ui.embedded)"),
-            ("plugins.set_handoff", "Hand Plugin Windows to the Host (alias of plugin.handoff)"),
-            ("project.load_fogbreak", "Load Song Studio Project JSON (alias)"),
-            ("project.export_fogbreak", "Export Song Studio Project JSON (alias)"),
-            ("session.load_fogbreak_json", "Load Song Studio Project JSON"),
-            ("session.export_fogbreak_json", "Export Song Studio Project JSON"),
-            ("audio.import_source_bytes", "Register Audio Source Bytes"),
-            ("audio.remove_source", "Forget a Registered Audio Source"),
-            ("audio.set_host_mute", "Release or Take Back Audio Output"),
-            ("transport.sync", "Follow the Host Transport"),
-        ] {
+        for (id, label) in HOST_BRIDGE_COMMANDS {
             if matches_filter(filter_lower.as_deref(), id, label, "Host Bridge") {
                 arr.push(json!({
                     "id": id,
@@ -508,10 +623,46 @@ fn describe_command(params: &Value) -> Result<Value, String> {
             "params": "{}",
         }));
     }
+    if let Some((cmd_id, label)) = HOST_BRIDGE_COMMANDS.iter().find(|c| c.0 == id) {
+        return Ok(json!({
+            "id": cmd_id,
+            "label": label,
+            "menu": "Host Bridge",
+            "shortcut": Value::Null,
+            "params": "{}",
+        }));
+    }
     Err(format!("unknown command `{id}`"))
 }
 
+const HOST_BRIDGE_COMMANDS: &[(&str, &str)] = &[
+    ("io.formats", "List Supported Import/Export Formats"),
+    ("io.import", "Import Session, Audio, or MIDI Bytes"),
+    ("io.export", "Export Session Bundle, Audio, MIDI, or Score"),
+    ("doc.handoff", "Emit Cross-App Handoff Event"),
+    ("commands.describe", "Describe Command Metadata"),
+    ("theme.set", "Set Theme Mode, Preset and Embedded Frame"),
+    ("theme.get", "Report Theme Mode, Preset and Embedded Frame"),
+    ("view.set", "Switch View (edit, mix, midi, score, video, surround, audio-health)"),
+    ("plugin.handoff", "Hand Plugin Windows to the Host"),
+    ("ui.embedded", "Embedded Frame (Hide Menu and Status Bars)"),
+    ("ui.set_embedded", "Embedded Frame (alias of ui.embedded)"),
+    ("plugins.set_handoff", "Hand Plugin Windows to the Host (alias of plugin.handoff)"),
+    ("project.load_fogbreak", "Load Song Studio Project JSON (alias)"),
+    ("project.export_fogbreak", "Export Song Studio Project JSON (alias)"),
+    ("session.load_fogbreak_json", "Load Song Studio Project JSON"),
+    ("session.export_fogbreak_json", "Export Song Studio Project JSON"),
+    ("audio.attach_host", "Attach 48 kHz @fogbreak/audio-host Singleton Handle"),
+    ("audio.import_source_bytes", "Register Audio Source Bytes"),
+    ("audio.remove_source", "Forget a Registered Audio Source"),
+    ("audio.set_host_mute", "Release or Take Back Audio Output"),
+    ("transport.sync", "Follow the Host Transport"),
+    ("selection.hitTest", "Box-Draw Hit Test Across Tracks, Clips, Notes, Analyzer, and Synth"),
+    ("beforeStop.readbackReceipt", "Emit BeforeStop ReadbackVerifiedReceipt"),
+];
+
 fn capabilities_json() -> Value {
+    let slices: Vec<&str> = SUPPORTED_SLICES.iter().map(PanelSlice::as_str).collect();
     json!({
         "projectBridge": true,
         "embeddedChrome": true,
@@ -519,6 +670,13 @@ fn capabilities_json() -> Value {
         "pluginHandoff": true,
         "viewSet": true,
         "hostMute": true,
+        "audioHost48kHz": AUDIO_HOST_SAMPLE_RATE_HZ,
+        "multiMount": true,
+        "wgpuSetup": "existing",
+        "requiresCoopCoep": REQUIRES_COOP_COEP,
+        "panelSlices": slices,
+        "selectionHitTest": true,
+        "readbackReceipt": true,
         "transportSync": true,
         "execute": true,
         "commands": true,
@@ -1191,7 +1349,7 @@ fn enqueue_promise(state: &Rc<RefCell<BridgeInner>>, method: String, params: Val
     })
 }
 
-fn js_to_json(val: &JsValue) -> Value {
+pub(crate) fn js_to_json(val: &JsValue) -> Value {
     if val.is_undefined() || val.is_null() {
         return json!({});
     }
@@ -1201,14 +1359,14 @@ fn js_to_json(val: &JsValue) -> Value {
     str_val.as_string().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(|| json!({}))
 }
 
-fn json_to_js(val: &Value) -> JsValue {
+pub(crate) fn json_to_js(val: &Value) -> JsValue {
     let Ok(s) = serde_json::to_string(val) else {
         return JsValue::NULL;
     };
     JSON::parse(&s).unwrap_or(JsValue::NULL)
 }
 
-fn resolve_value(resolve: &Function, val: &Value) {
+pub(crate) fn value_to_mount_js(val: &Value) -> JsValue {
     let js_val = json_to_js(val);
     if let (Some(b64), Some(_)) = (val.get("bytes_base64").and_then(Value::as_str), val.get("format").and_then(Value::as_str))
         && let Ok(decoded) = STANDARD.decode(b64)
@@ -1217,6 +1375,11 @@ fn resolve_value(resolve: &Function, val: &Value) {
         let _ = Reflect::set(&js_val, &JsValue::from_str("bytes"), &arr);
         let _ = Reflect::set(&js_val, &JsValue::from_str("data"), &arr);
     }
+    js_val
+}
+
+fn resolve_value(resolve: &Function, val: &Value) {
+    let js_val = value_to_mount_js(val);
     let _ = resolve.call1(&JsValue::NULL, &js_val);
 }
 
@@ -1266,7 +1429,11 @@ fn emit_raw_event(name: &str, detail: &Value) {
     init.set_detail(&json_to_js(detail));
     init.set_bubbles(true);
     let Ok(event) = CustomEvent::new_with_event_init_dict(name, &init) else { return };
-    match window.document().and_then(|d| d.get_element_by_id(CANVAS_ID)) {
+    let canvas_el = window.document().and_then(|d| {
+        d.get_element_by_id(CANVAS_ID)
+            .or_else(|| d.query_selector("canvas[data-host=\"page\"][data-engine=\"fogbreak-sound-ui\"]").ok().flatten())
+    });
+    match canvas_el {
         Some(canvas) => {
             let _ = canvas.dispatch_event(&event);
         }

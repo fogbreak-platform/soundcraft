@@ -60,7 +60,7 @@ pub fn separate_closed(app: &mut SoundApp) {
 
 /// Draw the horizontal Mix window strips for visible non-video tracks, scroll one requested strip into view and open
 /// New Tracks when the space past the last strip is double-clicked.
-pub(crate) fn content(app: &mut SoundApp, ui: &mut Ui) {
+pub fn content(app: &mut SoundApp, ui: &mut Ui) {
     let ids: Vec<TrackId> = app.engine.session().tracks.iter().filter(|x| !x.hidden && x.kind != TrackKind::Video).map(|x| x.id).collect();
     // Per-channel peaks for multichannel meters, from the snapshot `logic` takes from the player
     // (taking them here too would split each period's peaks between two readers).

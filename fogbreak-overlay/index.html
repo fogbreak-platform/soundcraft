@@ -7,13 +7,13 @@
   <link data-trunk rel="rust" data-bin="fogbreak-sound-ui" data-wasm-opt="z" data-weak-refs />
   <style>
     :root {
-      --fg-bg: #111821;
-      --fg-panel: #1A2431;
+      --fg-bg: #18222F;
+      --fg-panel: #1C2836;
       --fg-accent: #087F9C;
-      --fg-text: #EAF1F7;
-      --fg-muted: #9DB0C2;
-      --fg-bg-light: #F7FAFC;
-      --fg-panel-light: #FFFFFF;
+      --fg-text: #E7EEF3;
+      --fg-muted: #A3B4C0;
+      --fg-bg-light: #E8EEF3;
+      --fg-panel-light: #F7FAFC;
     }
     html, body {
       margin: 0;
@@ -23,7 +23,7 @@
       overflow: hidden;
       background: var(--fg-bg);
       color: var(--fg-text);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      font-family: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
     }
     #fogbreak_canvas {
       position: absolute;
@@ -41,7 +41,7 @@
       justify-content: center;
       gap: 8px;
       color: var(--fg-muted);
-      font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      font: 12px/1.4 "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
       pointer-events: none;
     }
     #fogbreak_loading::before {
@@ -63,35 +63,8 @@
     data-engine="fogbreak-sound-ui"
     data-rpc-key="fogbreakSoundUiHost"
     data-iframe="false"
+    data-auto-mount="true"
   ></canvas>
-  <script>
-    // cpal (wasm) builds the output stream at startup, before any user gesture, so the
-    // WebAudio AudioContext stays 'suspended': no audio is heard and the transport clock
-    // never advances. Wrap AudioContext before wasm instantiates and resume on gesture.
-    (function () {
-      var Orig = window.AudioContext || window.webkitAudioContext;
-      if (!Orig) return;
-      var ctxs = [];
-      function Wrapped(opts) {
-        var c = new Orig(opts);
-        ctxs.push(c);
-        return c;
-      }
-      Wrapped.prototype = Orig.prototype;
-      window.AudioContext = Wrapped;
-      if (window.webkitAudioContext) window.webkitAudioContext = Wrapped;
-      function resumeAll() {
-        ctxs.forEach(function (c) {
-          if (c.state === "suspended") {
-            c.resume().catch(function () {});
-          }
-        });
-      }
-      ["pointerdown", "mousedown", "touchstart", "keydown"].forEach(function (ev) {
-        window.addEventListener(ev, resumeAll, { capture: true });
-      });
-    })();
-  </script>
   <div id="fogbreak_loading">Loading Fogbreak Sound&hellip;</div>
 </body>
 </html>
