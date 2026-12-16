@@ -127,13 +127,13 @@ pub fn deliver_file(name: &str, bytes: &[u8]) -> Result<(), String> {
 }
 
 /// Emit the unprefixed `<canvas>` `save` CustomEvent with `{ name, format, bytes: Uint8Array }`
-/// so `SoundUiCanvas` -> `save-sound-ui-file` receives the actual native session bytes.
+/// ONLY for native SoundCraft session files (`scraftz`, `scraft`, `fbsound`) so audio/MIDI/score
+/// exports never overwrite the saved project in `save-sound-ui-file`.
 fn emit_canvas_save_bytes(name: &str, bytes: &[u8]) {
-    let ext = name
-        .rsplit_once('.')
-        .map(|(_, x)| x.to_ascii_lowercase())
-        .filter(|x| !x.is_empty() && x.len() <= 32 && x.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
-        .unwrap_or_else(|| "scraftz".to_owned());
+    let Some(ext) = name.rsplit_once('.').map(|(_, x)| x.to_ascii_lowercase()) else { return };
+    if !matches!(ext.as_str(), "scraftz" | "scraft" | "fbsound") {
+        return;
+    }
     let detail = Object::new();
     let _ = Reflect::set(&detail, &JsValue::from_str("name"), &JsValue::from_str(name));
     let _ = Reflect::set(&detail, &JsValue::from_str("format"), &JsValue::from_str(&ext));
