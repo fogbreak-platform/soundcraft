@@ -402,6 +402,30 @@ fn insert_bypass(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"bypass": ins.bypass}))
 }
 
+/// Host-drawn Dream Theater / browser-hosted plugins whose parameter maps are owned by the host
+/// Rack Drawer rather than a compiled Rust `soundcraft_dsp::PluginInfo` entry.
+pub(super) fn is_host_managed_plugin(id: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "polyforge",
+        "kitforge",
+        "studio-instrument",
+        "stack-lab",
+        "dt:",
+        "dt-",
+        "fogbreak:",
+        "oss-",
+        "oss:",
+        "wam-",
+        "wam:",
+        "faust-",
+        "faust:",
+        "desktop-",
+        "desktop:",
+    ];
+    let lower = id.to_ascii_lowercase();
+    PREFIXES.iter().any(|p| lower.starts_with(p))
+}
+
 fn insert_param(e: &mut Engine, p: &Value) -> Result<Value> {
     let (t, slot) = track_slot(e, p, "mix.insert_param", INSERT_SLOTS)?;
     let param = str_param(p, "param").ok_or_else(|| bad("mix.insert_param", "`param` required"))?.to_string();
@@ -410,12 +434,21 @@ fn insert_param(e: &mut Engine, p: &Value) -> Result<Value> {
     let s = e.session_mut();
     let ins =
         s.track_mut(t).and_then(|tr| tr.mixer.inserts.get_mut(slot)).and_then(Option::as_mut).ok_or_else(|| bad("mix.insert_param", "empty slot"))?;
-    let info = super::clap::plugin_info(&ins.plugin).ok_or_else(|| bad("mix.insert_param", "unknown plugin"))?;
-    let pi =
-        info.params.iter().find(|x| x.id == param).ok_or_else(|| bad("mix.insert_param", format!("`{}` has no parameter `{param}`", info.id)))?;
-    let v = value.clamp(pi.min, pi.max);
-    ins.params.insert(param, v);
-    Ok(json!({"value": v}))
+    if let Some(info) = super::clap::plugin_info(&ins.plugin) {
+        let pi = info
+            .params
+            .iter()
+            .find(|x| x.id == param)
+            .ok_or_else(|| bad("mix.insert_param", format!("`{}` has no parameter `{param}`", info.id)))?;
+        let v = value.clamp(pi.min, pi.max);
+        ins.params.insert(param, v);
+        return Ok(json!({"value": v}));
+    }
+    if is_host_managed_plugin(&ins.plugin) {
+        ins.params.insert(param, value);
+        return Ok(json!({"value": value}));
+    }
+    Err(bad("mix.insert_param", "unknown plugin"))
 }
 
 /// Apply many parameters at once (preset recall); values are clamped. Unknown ids and
@@ -430,35 +463,60 @@ fn insert_params(e: &mut Engine, p: &Value) -> Result<Value> {
         .and_then(|tr| tr.mixer.inserts.get_mut(slot))
         .and_then(Option::as_mut)
         .ok_or_else(|| bad("mix.insert_params", "empty slot"))?;
-    let info = super::clap::plugin_info(&ins.plugin).ok_or_else(|| bad("mix.insert_params", "unknown plugin"))?;
-    let mut unknown: Vec<&str> = Vec::new();
-    let mut non_numeric: Vec<&str> = Vec::new();
-    for (k, v) in &obj {
-        if !info.params.iter().any(|x| x.id == k.as_str()) {
-            unknown.push(k.as_str());
-        } else if v.as_f64().is_none_or(|f| !f.is_finite()) {
-            non_numeric.push(k.as_str());
+    if let Some(info) = super::clap::plugin_info(&ins.plugin) {
+        let mut unknown: Vec<&str> = Vec::new();
+        let mut non_numeric: Vec<&str> = Vec::new();
+        for (k, v) in &obj {
+            if !info.params.iter().any(|x| x.id == k.as_str()) {
+                unknown.push(k.as_str());
+            } else if v.as_f64().is_none_or(|f| !f.is_finite()) {
+                non_numeric.push(k.as_str());
+            }
         }
-    }
-    if !unknown.is_empty() {
-        unknown.sort_unstable();
-        return Err(bad("mix.insert_params", format!("`{}` has no parameter(s): {}", info.id, unknown.join(", "))));
-    }
-    if !non_numeric.is_empty() {
-        non_numeric.sort_unstable();
-        return Err(bad("mix.insert_params", format!("parameter(s) need a numeric value: {}", non_numeric.join(", "))));
-    }
-    let mut n = 0;
-    for (k, v) in obj {
-        if let (Some(pi), Some(f)) = (info.params.iter().find(|x| x.id == k), v.as_f64().filter(|f| f.is_finite())) {
-            ins.params.insert(k, (f as f32).clamp(pi.min, pi.max));
-            n += 1;
+        if !unknown.is_empty() {
+            unknown.sort_unstable();
+            return Err(bad("mix.insert_params", format!("`{}` has no parameter(s): {}", info.id, unknown.join(", "))));
         }
+        if !non_numeric.is_empty() {
+            non_numeric.sort_unstable();
+            return Err(bad("mix.insert_params", format!("parameter(s) need a numeric value: {}", non_numeric.join(", "))));
+        }
+        let mut n = 0;
+        for (k, v) in obj {
+            if let (Some(pi), Some(f)) = (info.params.iter().find(|x| x.id == k), v.as_f64().filter(|f| f.is_finite())) {
+                ins.params.insert(k, (f as f32).clamp(pi.min, pi.max));
+                n += 1;
+            }
+        }
+        if let Some(name) = preset {
+            ins.preset = name;
+        }
+        return Ok(json!({"set": n}));
     }
-    if let Some(name) = preset {
-        ins.preset = name;
+    if is_host_managed_plugin(&ins.plugin) {
+        let mut non_numeric: Vec<&str> = Vec::new();
+        for (k, v) in &obj {
+            if v.as_f64().is_none_or(|f| !f.is_finite()) {
+                non_numeric.push(k.as_str());
+            }
+        }
+        if !non_numeric.is_empty() {
+            non_numeric.sort_unstable();
+            return Err(bad("mix.insert_params", format!("parameter(s) need a numeric value: {}", non_numeric.join(", "))));
+        }
+        let mut n = 0;
+        for (k, v) in obj {
+            if let Some(f) = v.as_f64().filter(|f| f.is_finite()) {
+                ins.params.insert(k, f as f32);
+                n += 1;
+            }
+        }
+        if let Some(name) = preset {
+            ins.preset = name;
+        }
+        return Ok(json!({"set": n}));
     }
-    Ok(json!({"set": n}))
+    Err(bad("mix.insert_params", "unknown plugin"))
 }
 
 fn insert_move(e: &mut Engine, p: &Value) -> Result<Value> {

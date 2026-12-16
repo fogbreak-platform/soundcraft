@@ -79,12 +79,17 @@ fn set_instrument_param(e: &mut Engine, p: &Value) -> Result<Value> {
     let value = p.get("value").and_then(Value::as_f64).filter(|v| v.is_finite()).ok_or_else(|| bad(id, "`value` must be a number"))? as f32;
     let t = tracks_required(e, id, p)?.first().copied().ok_or_else(|| bad(id, "no track"))?;
     let ins = e.session_mut().track_mut(t).and_then(|tr| tr.instrument.as_mut()).ok_or_else(|| bad(id, "the track has no instrument"))?;
-    // Hosted instruments keep their parameters in their own state.
-    let info = soundcraft_dsp::plugin_info(&ins.plugin).ok_or_else(|| bad(id, format!("`{}` is not a built-in instrument", ins.plugin)))?;
-    let pi = info.param(&param).ok_or_else(|| bad(id, format!("`{}` has no parameter `{param}`", info.id)))?;
-    let v = pi.clamp(value);
-    ins.params.insert(param.clone(), v);
-    Ok(json!({"track": t, "param": param, "value": v}))
+    if let Some(info) = soundcraft_dsp::plugin_info(&ins.plugin) {
+        let pi = info.param(&param).ok_or_else(|| bad(id, format!("`{}` has no parameter `{param}`", info.id)))?;
+        let v = pi.clamp(value);
+        ins.params.insert(param.clone(), v);
+        return Ok(json!({"track": t, "param": param, "value": v}));
+    }
+    if super::mix::is_host_managed_plugin(&ins.plugin) {
+        ins.params.insert(param.clone(), value);
+        return Ok(json!({"track": t, "param": param, "value": value}));
+    }
+    Err(bad(id, format!("`{}` is not a built-in instrument", ins.plugin)))
 }
 
 #[cfg(test)]

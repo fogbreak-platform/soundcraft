@@ -117,7 +117,10 @@ pub struct TrackPayload {
 #[serde(rename_all = "camelCase", default)]
 pub struct InsertPayload {
     pub slot: Option<u32>,
+    #[serde(default, alias = "instrumentId", alias = "pluginId")]
     pub plugin: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
     pub bypassed: Option<bool>,
     /// `{name: value}`, or an array of numbers (in the plugin's parameter order) or `{id, value}`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -385,19 +388,34 @@ impl PluginCatalog {
 
     /// The model insert for `p`, or `None` (with a warning) when it cannot be honoured.
     fn insert(&self, p: &InsertPayload, at: &str, warnings: &mut Vec<String>) -> Option<Insert> {
-        let plugin = p.plugin.trim();
+        let plugin = if !p.plugin.trim().is_empty() {
+            p.plugin.trim()
+        } else {
+            p.preset.as_deref().unwrap_or("").trim()
+        };
         if plugin.is_empty() {
             warnings.push(format!("{at}: no plugin named; the slot was left empty"));
             return None;
         }
         let mut ins = Insert::new(plugin);
         ins.bypass = p.bypassed.unwrap_or(false);
+        if let Some(preset) = &p.preset {
+            ins.preset = preset.clone();
+        }
         if let Some(spec) = self.known.get(plugin) {
             for ps in &spec.params {
                 ins.params.insert(ps.id.clone(), ps.default);
             }
             if let Some(params) = &p.params {
                 apply_params(&mut ins, Some(spec), params, at, warnings);
+            }
+            return Some(ins);
+        }
+        if is_host_managed_plugin(plugin) {
+            // Dream Theater / browser-hosted plugin (PolyForge, KitForge, OSS, WAM, Faust, ...):
+            // drawn by Song Studio's Rack Drawer, so keep cleanly without an import warning.
+            if let Some(params) = &p.params {
+                apply_params(&mut ins, None, params, at, warnings);
             }
             return Some(ins);
         }
@@ -412,6 +430,11 @@ impl PluginCatalog {
         warnings.push(format!("{at}: unknown plugin \"{plugin}\" was dropped"));
         None
     }
+}
+
+fn is_host_managed_plugin(id: &str) -> bool {
+    let lower = id.to_ascii_lowercase();
+    soundcraft_ui_egui::panels::DEFAULT_HANDOFF_PREFIXES.iter().any(|prefix| lower.starts_with(prefix))
 }
 
 fn apply_params(ins: &mut Insert, spec: Option<&PluginSpec>, params: &Value, at: &str, warnings: &mut Vec<String>) {
@@ -1043,7 +1066,13 @@ fn auto_param_id(p: &AutoParam) -> String {
 
 fn export_insert(slot: usize, ins: &Insert) -> InsertPayload {
     let params: serde_json::Map<String, Value> = ins.params.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
-    InsertPayload { slot: u32::try_from(slot).ok(), plugin: ins.plugin.clone(), bypassed: Some(ins.bypass), params: Some(Value::Object(params)) }
+    InsertPayload {
+        slot: u32::try_from(slot).ok(),
+        plugin: ins.plugin.clone(),
+        preset: (!ins.preset.is_empty()).then(|| ins.preset.clone()),
+        bypassed: Some(ins.bypass),
+        params: Some(Value::Object(params)),
+    }
 }
 
 struct Exporter<'a> {

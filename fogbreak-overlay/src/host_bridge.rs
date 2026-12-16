@@ -113,6 +113,7 @@ pub fn deliver_file(name: &str, bytes: &[u8]) -> Result<(), String> {
         CAPTURED_FILE.with(|slot| *slot.borrow_mut() = Some((name.to_owned(), bytes.to_vec())));
     }
     if download_also {
+        emit_canvas_save_bytes(name, bytes);
         trigger_browser_download(name, bytes)?;
         emit_event(
             "save",
@@ -123,6 +124,21 @@ pub fn deliver_file(name: &str, bytes: &[u8]) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// Emit the unprefixed `<canvas>` `save` CustomEvent with `{ name, format, bytes: Uint8Array }`
+/// so `SoundUiCanvas` -> `save-sound-ui-file` receives the actual native session bytes.
+fn emit_canvas_save_bytes(name: &str, bytes: &[u8]) {
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, x)| x.to_ascii_lowercase())
+        .filter(|x| !x.is_empty() && x.len() <= 32 && x.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
+        .unwrap_or_else(|| "scraftz".to_owned());
+    let detail = Object::new();
+    let _ = Reflect::set(&detail, &JsValue::from_str("name"), &JsValue::from_str(name));
+    let _ = Reflect::set(&detail, &JsValue::from_str("format"), &JsValue::from_str(&ext));
+    let _ = Reflect::set(&detail, &JsValue::from_str("bytes"), &Uint8Array::from(bytes).into());
+    emit_raw_js_event("save", &detail.into());
 }
 
 impl HostBridge {
@@ -1485,9 +1501,13 @@ pub fn emit_event(suffix: &str, detail: &Value) {
 /// It is dispatched on the studio's `<canvas>` and bubbles, so listeners on the canvas, the
 /// document and the window each hear it once; without the canvas it goes to the window.
 fn emit_raw_event(name: &str, detail: &Value) {
+    emit_raw_js_event(name, &json_to_js(detail));
+}
+
+fn emit_raw_js_event(name: &str, detail: &JsValue) {
     let Some(window) = web_sys::window() else { return };
     let init = CustomEventInit::new();
-    init.set_detail(&json_to_js(detail));
+    init.set_detail(detail);
     init.set_bubbles(true);
     let Ok(event) = CustomEvent::new_with_event_init_dict(name, &init) else { return };
     let canvas_el = window.document().and_then(|d| {
