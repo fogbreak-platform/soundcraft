@@ -52,7 +52,7 @@ fn embedded_chrome_leaves_out_the_menu_and_status_bars_only() {
 }
 
 #[test]
-fn plugin_windows_go_to_the_host_except_the_samplers() {
+fn plugin_windows_go_to_the_host_selectively_with_native_fallback() {
     let _palette = crate::theme::lock_test_palette();
     let ctx = egui::Context::default();
     crate::framework::install_headless(&ctx);
@@ -73,10 +73,42 @@ fn plugin_windows_go_to_the_host_except_the_samplers() {
     assert!(app.ui.plugin_windows.contains(&insert));
     assert!(app.ui.plugin_handoff.is_empty());
 
+    // On, but selective: a built-in DSP editor and the Sampler keep their native windows.
     app.ui.external_plugin_windows = true;
     app.ui.plugin_windows = vec![insert, sampler];
     let _ = frame(&mut app, &ctx);
-    assert!(!app.ui.plugin_windows.contains(&insert), "the insert's window is not drawn");
-    assert_eq!(app.ui.plugin_handoff, vec![insert], "the insert goes to the host, once");
+    assert!(app.ui.plugin_windows.contains(&insert), "a built-in DSP editor stays native");
     assert!(app.ui.plugin_windows.contains(&sampler), "the Sampler stays native");
+    assert!(app.ui.plugin_handoff.is_empty(), "nothing is handed over by default");
+
+    // The host names a built-in prefix: that insert goes to the host, once; the Sampler never does.
+    app.ui.plugin_handoff_allow = vec!["gain".to_owned(), crate::sampler_window::SAMPLER.to_owned()];
+    app.ui.plugin_windows = vec![insert, sampler];
+    let _ = frame(&mut app, &ctx);
+    assert!(!app.ui.plugin_windows.contains(&insert), "the allowed insert's window is not drawn");
+    assert_eq!(app.ui.plugin_handoff, vec![insert], "the allowed insert goes to the host, once");
+    assert!(app.ui.plugin_windows.contains(&sampler), "the Sampler stays native even when named");
+
+    // The host declines it: SoundCraft draws it natively from then on.
+    app.ui.plugin_handoff.clear();
+    app.ui.plugin_handoff_declined = vec![insert];
+    app.ui.plugin_windows = vec![insert];
+    let _ = frame(&mut app, &ctx);
+    assert!(app.ui.plugin_windows.contains(&insert), "a declined window falls back to native");
+    assert!(app.ui.plugin_handoff.is_empty());
+}
+
+#[test]
+fn handoff_predicate_picks_dream_theater_and_browser_plugins_only() {
+    use crate::panels::wants_host_window;
+    let none: &[String] = &[];
+    let host_drawn =
+        ["polyforge", "kitforge:808", "studio-instrument", "stack-lab", "oss-plaitsMacro", "wam:fog-fm6", "faust-live", "desktop-clap", "dt:vocal-studio"];
+    for id in host_drawn {
+        assert!(wants_host_window(id, none), "{id} is drawn by the host");
+    }
+    assert!(!wants_host_window(crate::sampler_window::SAMPLER, none), "the Sampler is always native");
+    assert!(!wants_host_window("gain", none), "a built-in DSP editor is native");
+    assert!(wants_host_window("gain", &["GAIN".to_owned()]), "the host can name built-ins, case-insensitively");
+    assert!(!wants_host_window(crate::sampler_window::SAMPLER, &["sampler".to_owned()]), "but never the Sampler");
 }

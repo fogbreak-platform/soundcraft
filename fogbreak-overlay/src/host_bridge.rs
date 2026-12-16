@@ -200,6 +200,7 @@ impl HostBridge {
             "ui.embedded" | "embedded.set" | "ui.set_embedded" => handle_embedded(app, &params),
             "view.set" | "ui.view" => handle_view(app, &params),
             "plugin.handoff" | "plugins.set_handoff" => handle_plugin_handoff(app, &params),
+            "plugin.handoff_decline" | "plugins.decline_handoff" => handle_plugin_handoff_decline(app, &params),
             "session.load_fogbreak_json" | "project.load" | "project.load_fogbreak" => self.load_project(app, &params),
             "session.export_fogbreak_json" | "project.export" | "project.export_fogbreak" => {
                 Ok(project_bridge::export_payload(&app.engine))
@@ -632,7 +633,8 @@ const HOST_BRIDGE_COMMANDS: &[(&str, &str)] = &[
     ("theme.set", "Set Theme Mode, Preset and Embedded Frame"),
     ("theme.get", "Report Theme Mode, Preset and Embedded Frame"),
     ("view.set", "Switch View (edit, mix, midi, score, video, surround, audio-health)"),
-    ("plugin.handoff", "Hand Plugin Windows to the Host"),
+    ("plugin.handoff", "Hand Selected Plugin Windows to the Host (native fallback)"),
+    ("plugin.handoff_decline", "Return a Handed-Over Plugin Window to SoundCraft"),
     ("ui.embedded", "Embedded Frame (Hide Menu and Status Bars)"),
     ("ui.set_embedded", "Embedded Frame (alias of ui.embedded)"),
     ("plugins.set_handoff", "Hand Plugin Windows to the Host (alias of plugin.handoff)"),
@@ -778,16 +780,67 @@ fn handle_view(app: &mut SoundApp, params: &Value) -> Result<Value, String> {
     Ok(payload)
 }
 
-/// `plugin.handoff {external}`: whether Song Studio draws plugin windows (all but the Sampler's).
+/// `plugin.handoff {external, allow?}`: whether Song Studio draws plugin windows, selectively.
+/// Only plugins [`soundcraft_ui_egui::panels::wants_host_window`] picks (Dream Theater instruments
+/// and racks, OSS / WAM / Faust / desktop-bridged plugins, plugins SoundCraft cannot draw, plus
+/// any `allow` prefixes) are handed over; the built-in DSP editors and the Sampler stay native.
 fn handle_plugin_handoff(app: &mut SoundApp, params: &Value) -> Result<Value, String> {
     if let Some(v) = params.get("external").or_else(|| params.get("enabled")) {
         let external = v.as_bool().ok_or("`external` must be true or false")?;
         app.ui.external_plugin_windows = external;
         if !external {
             app.ui.plugin_handoff.clear();
+            app.ui.plugin_handoff_declined.clear();
         }
     }
-    Ok(json!({ "external": app.ui.external_plugin_windows, "native": ["sampler", "audiosuite", "score", "video", "color-palette", "surround"] }))
+    if let Some(allow) = params.get("allow") {
+        let list = allow.as_array().ok_or("`allow` must be a list of plugin-id prefixes")?;
+        let mut prefixes = Vec::with_capacity(list.len());
+        for item in list {
+            let prefix = item.as_str().ok_or("`allow` entries must be strings")?.trim();
+            if !prefix.is_empty() && prefix != soundcraft_ui_egui::sampler_window::SAMPLER {
+                prefixes.push(prefix.to_owned());
+            }
+        }
+        app.ui.plugin_handoff_allow = prefixes;
+    }
+    Ok(json!({
+        "external": app.ui.external_plugin_windows,
+        "selective": true,
+        "defaultPrefixes": soundcraft_ui_egui::panels::DEFAULT_HANDOFF_PREFIXES,
+        "allow": app.ui.plugin_handoff_allow,
+        "native": ["sampler", "builtin-dsp", "audiosuite", "score", "video", "color-palette", "surround"],
+    }))
+}
+
+/// `plugin.handoff_decline {numericTrackId|track, slot|kind}`: the host could not draw a handed-over
+/// window (no panel for that plugin, or it failed to load), so SoundCraft draws it natively from
+/// now on: the automatic native fallback.
+fn handle_plugin_handoff_decline(app: &mut SoundApp, params: &Value) -> Result<Value, String> {
+    let track = params
+        .get("numericTrackId")
+        .or_else(|| params.get("track"))
+        .and_then(Value::as_u64)
+        .ok_or("`numericTrackId` (the numeric track id from plugin-open) is required")?;
+    let instrument = params.get("instrument").and_then(Value::as_bool) == Some(true)
+        || params.get("kind").and_then(Value::as_str) == Some("instrument")
+        || params.get("slotIndex").and_then(Value::as_str) == Some("instrument");
+    let slot = if instrument {
+        soundcraft_mix::INSTRUMENT_SLOT
+    } else {
+        let raw = params.get("slot").and_then(Value::as_u64).ok_or("`slot` is required for an insert")?;
+        usize::try_from(raw).map_err(|_| "`slot` is out of range".to_owned())?
+    };
+    let request = (soundcraft_model::TrackId(track), slot);
+    app.ui.plugin_handoff.retain(|r| *r != request);
+    if !app.ui.plugin_handoff_declined.contains(&request) {
+        app.ui.plugin_handoff_declined.push(request);
+    }
+    let reopen = params.get("reopen").and_then(Value::as_bool).unwrap_or(true);
+    if reopen && !app.ui.plugin_windows.contains(&request) {
+        app.ui.plugin_windows.push(request);
+    }
+    Ok(json!({ "declined": true, "numericTrackId": track, "native": reopen }))
 }
 
 fn plugin_detail(app: &SoundApp, track: soundcraft_model::TrackId, slot: usize) -> Option<Value> {
@@ -796,6 +849,9 @@ fn plugin_detail(app: &SoundApp, track: soundcraft_model::TrackId, slot: usize) 
     let t = session.track(track)?;
     let instrument = slot == soundcraft_mix::INSTRUMENT_SLOT;
     let insert = if instrument { t.instrument.as_ref() } else { t.mixer.inserts.get(slot).and_then(Option::as_ref) }?;
+    // Stable across reloads: Song Studio's track id, the slot and the plugin id.
+    let place = if instrument { "instrument".to_owned() } else { slot.to_string() };
+    let instance_id = format!("{}:{place}:{}", project_bridge::track_external_id(session, track.0), insert.plugin);
     Some(json!({
         "trackIndex": index,
         // Song Studio's own (string) id when the track came from it, else the model id as text.
@@ -811,6 +867,8 @@ fn plugin_detail(app: &SoundApp, track: soundcraft_model::TrackId, slot: usize) 
         "bypassed": insert.bypass,
         "preset": insert.preset,
         "params": insert.params,
+        "handoff": "host",
+        "stableInstanceId": instance_id,
     }))
 }
 

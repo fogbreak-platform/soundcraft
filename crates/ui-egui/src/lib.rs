@@ -187,13 +187,22 @@ pub struct UiState {
     /// the Edit window's status bar are left out. Set by the host at run time, never saved.
     #[serde(skip)]
     pub embedded_chrome: bool,
-    /// The host opens plugin windows itself: a request to open a plugin window (other than the
-    /// Sampler's) is queued in `plugin_handoff` for the host instead of drawn. Never saved.
+    /// The host opens some plugin windows itself: a request to open a window for a plugin
+    /// [`panels::wants_host_window`] selects is queued in `plugin_handoff` for the host instead of
+    /// drawn; built-in editors and the Sampler stay native. Never saved.
     #[serde(skip)]
     pub external_plugin_windows: bool,
     /// Plugin windows (track, slot) handed to the host, oldest first; the host drains it.
     #[serde(skip)]
     pub plugin_handoff: Vec<(TrackId, usize)>,
+    /// Extra plugin-id prefixes the host asked to draw (`plugin.handoff {allow}`), on top of
+    /// [`panels::DEFAULT_HANDOFF_PREFIXES`]. Never saved.
+    #[serde(skip)]
+    pub plugin_handoff_allow: Vec<String>,
+    /// Plugin windows the host could not draw (`plugin.handoff_decline`): SoundCraft draws them
+    /// natively from then on. Never saved.
+    #[serde(skip)]
+    pub plugin_handoff_declined: Vec<(TrackId, usize)>,
 }
 
 impl Default for UiState {
@@ -266,6 +275,8 @@ impl Default for UiState {
             embedded_chrome: false,
             external_plugin_windows: false,
             plugin_handoff: Vec::new(),
+            plugin_handoff_allow: Vec::new(),
+            plugin_handoff_declined: Vec::new(),
         }
     }
 }

@@ -1,18 +1,66 @@
 use super::{Color32, Sense, SoundApp, Stroke, Tokens, Ui, json, mono, pos2, vec2};
 use std::io::Write as _;
 
-/// With the host drawing plugin windows, moves every plugin window request but the Sampler's to
-/// `plugin_handoff` for it, so the built-in window is never drawn.
+/// Plugin-id prefixes the host (Song Studio) draws itself once handoff is on: Dream Theater's own
+/// instruments and racks (PolyForge, KitForge, Studio Instrument, Stack Lab), browser-hosted
+/// plugins (Wave 10C OSS inserts, WAM 2, Faust) and desktop-bridged plugins. Matched
+/// case-insensitively against the start of the plugin id.
+pub const DEFAULT_HANDOFF_PREFIXES: &[&str] = &[
+    "polyforge",
+    "kitforge",
+    "studio-instrument",
+    "stack-lab",
+    "dt:",
+    "dt-",
+    "fogbreak:",
+    "oss-",
+    "oss:",
+    "wam-",
+    "wam:",
+    "faust-",
+    "faust:",
+    "desktop-",
+    "desktop:",
+];
+
+/// Whether a plugin's window goes to the host when handoff is on. Selective, with a native
+/// fallback: the Sampler always stays native; a plugin whose id starts with one of
+/// [`DEFAULT_HANDOFF_PREFIXES`] or one of the host's own `extra_allow` prefixes is handed over; a
+/// plugin SoundCraft has no window for at all (neither a built-in editor nor a hosted CLAP / VST3 /
+/// AU editor) is handed over, since only the host can show it. Every other plugin, including the
+/// built-in Rust DSP editors, keeps its native window.
+pub fn wants_host_window(plugin: &str, extra_allow: &[String]) -> bool {
+    if plugin == crate::sampler_window::SAMPLER {
+        return false;
+    }
+    let id = plugin.to_ascii_lowercase();
+    if extra_allow.iter().any(|p| !p.is_empty() && id.starts_with(&p.to_ascii_lowercase())) {
+        return true;
+    }
+    if DEFAULT_HANDOFF_PREFIXES.iter().any(|p| id.starts_with(p)) {
+        return true;
+    }
+    crate::mix_window::plugin_info(plugin).is_none() && !soundcraft_mix::is_third_party(plugin)
+}
+
+/// With the host drawing plugin windows, moves the requests [`wants_host_window`] selects to
+/// `plugin_handoff` for it. Everything else, and any window the host declined
+/// (`plugin_handoff_declined`), keeps SoundCraft's built-in window.
 pub(crate) fn hand_off_plugin_windows(app: &mut SoundApp) {
     if !app.ui.external_plugin_windows {
         return;
     }
+    let allow = app.ui.plugin_handoff_allow.clone();
+    let declined = app.ui.plugin_handoff_declined.clone();
     let session = app.engine.session();
     let (native, handed): (Vec<_>, Vec<_>) = std::mem::take(&mut app.ui.plugin_windows).into_iter().partition(|&(track, slot)| {
+        if declined.contains(&(track, slot)) {
+            return true;
+        }
         let plugin = session.track(track).and_then(|t| {
             if slot == soundcraft_mix::INSTRUMENT_SLOT { t.instrument.as_ref() } else { t.mixer.inserts.get(slot).and_then(Option::as_ref) }
         });
-        plugin.is_none_or(|p| p.plugin == crate::sampler_window::SAMPLER)
+        plugin.is_none_or(|p| !wants_host_window(&p.plugin, &allow))
     });
     app.ui.plugin_windows = native;
     for request in handed {

@@ -19,6 +19,7 @@ pub use clips::clip_list;
 pub(crate) use history::undo_history;
 pub(crate) use memory::memory_locations;
 use plugins::plugin_windows;
+pub use plugins::{DEFAULT_HANDOFF_PREFIXES, wants_host_window};
 pub use tracks::tracks_and_groups;
 use transport::{big_counter, transport_window};
 
