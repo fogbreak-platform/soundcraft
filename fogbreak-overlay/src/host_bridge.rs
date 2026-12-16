@@ -201,6 +201,7 @@ impl HostBridge {
             "view.set" | "ui.view" => handle_view(app, &params),
             "plugin.handoff" | "plugins.set_handoff" => handle_plugin_handoff(app, &params),
             "plugin.handoff_decline" | "plugins.decline_handoff" => handle_plugin_handoff_decline(app, &params),
+            "plugin.detail" | "plugins.detail" => handle_plugin_detail(app, &params),
             "session.load_fogbreak_json" | "project.load" | "project.load_fogbreak" => self.load_project(app, &params),
             "session.export_fogbreak_json" | "project.export" | "project.export_fogbreak" => {
                 Ok(project_bridge::export_payload(&app.engine))
@@ -635,6 +636,7 @@ const HOST_BRIDGE_COMMANDS: &[(&str, &str)] = &[
     ("view.set", "Switch View (edit, mix, midi, score, video, surround, audio-health)"),
     ("plugin.handoff", "Hand Selected Plugin Windows to the Host (native fallback)"),
     ("plugin.handoff_decline", "Return a Handed-Over Plugin Window to SoundCraft"),
+    ("plugin.detail", "Read a Slot's Plugin, Preset, Bypass and Parameters"),
     ("ui.embedded", "Embedded Frame (Hide Menu and Status Bars)"),
     ("ui.set_embedded", "Embedded Frame (alias of ui.embedded)"),
     ("plugins.set_handoff", "Hand Plugin Windows to the Host (alias of plugin.handoff)"),
@@ -813,10 +815,9 @@ fn handle_plugin_handoff(app: &mut SoundApp, params: &Value) -> Result<Value, St
     }))
 }
 
-/// `plugin.handoff_decline {numericTrackId|track, slot|kind}`: the host could not draw a handed-over
-/// window (no panel for that plugin, or it failed to load), so SoundCraft draws it natively from
-/// now on: the automatic native fallback.
-fn handle_plugin_handoff_decline(app: &mut SoundApp, params: &Value) -> Result<Value, String> {
+/// The (track, slot) a host plugin call names: `numericTrackId` (or `track`) from `plugin-open`,
+/// and `slot`, or `kind: "instrument"` / `instrument: true` / `slotIndex: "instrument"`.
+fn plugin_request(params: &Value) -> Result<(soundcraft_model::TrackId, usize), String> {
     let track = params
         .get("numericTrackId")
         .or_else(|| params.get("track"))
@@ -831,7 +832,14 @@ fn handle_plugin_handoff_decline(app: &mut SoundApp, params: &Value) -> Result<V
         let raw = params.get("slot").and_then(Value::as_u64).ok_or("`slot` is required for an insert")?;
         usize::try_from(raw).map_err(|_| "`slot` is out of range".to_owned())?
     };
-    let request = (soundcraft_model::TrackId(track), slot);
+    Ok((soundcraft_model::TrackId(track), slot))
+}
+
+/// `plugin.handoff_decline {numericTrackId|track, slot|kind, reopen?}`: the host could not draw a
+/// handed-over window (no panel for that plugin, or it failed to load), so SoundCraft draws it
+/// natively from now on: the automatic native fallback.
+fn handle_plugin_handoff_decline(app: &mut SoundApp, params: &Value) -> Result<Value, String> {
+    let request = plugin_request(params)?;
     app.ui.plugin_handoff.retain(|r| *r != request);
     if !app.ui.plugin_handoff_declined.contains(&request) {
         app.ui.plugin_handoff_declined.push(request);
@@ -840,7 +848,14 @@ fn handle_plugin_handoff_decline(app: &mut SoundApp, params: &Value) -> Result<V
     if reopen && !app.ui.plugin_windows.contains(&request) {
         app.ui.plugin_windows.push(request);
     }
-    Ok(json!({ "declined": true, "numericTrackId": track, "native": reopen }))
+    Ok(json!({ "declined": true, "numericTrackId": request.0.0, "native": reopen }))
+}
+
+/// `plugin.detail {numericTrackId|track, slot|kind}`: the slot's current plugin, preset, bypass
+/// and parameter values, so the host's window reads back what the session holds.
+fn handle_plugin_detail(app: &SoundApp, params: &Value) -> Result<Value, String> {
+    let (track, slot) = plugin_request(params)?;
+    plugin_detail(app, track, slot).ok_or_else(|| "That slot has no plugin.".to_owned())
 }
 
 fn plugin_detail(app: &SoundApp, track: soundcraft_model::TrackId, slot: usize) -> Option<Value> {
